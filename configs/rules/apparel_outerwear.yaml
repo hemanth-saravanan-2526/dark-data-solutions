@@ -1,0 +1,58 @@
+# Apparel & Outerwear rule pack derived from sample_data/:
+# - Zalando Men's Jackets (Warmth, Water protection, Hood, Length)
+# - Simons Women's Coats (Warmth, Weather protection, Insulation, Hood, Length, Fit, Closure)
+# - Nordstrom Men's Suits (Fit, Season / fabric weight, Occasion)
+# - Macy's Women's Dresses (Neckline, Sleeve, Length type, Silhouette, Lining, Occasion)
+
+extends: default_pdp_rules.yaml
+version: "1.0"
+
+fields:
+  warmth_and_insulation_evidence:
+    required: false
+    sources:
+      - { type: spec_table, key_contains: ["padding", "filling", "insulation", "warmth", "down", "fleece", "wool", "thermal"], join_all: true }
+      - { type: evidence_regex, patterns: ["(?:(?<!turn-)\\bdown\\b|\\b(?:padded|padding|insulated|insulation|fleece|wool|thermal|lightweight|quilted|shearling)\\b)"] }
+    transforms: [strip, normalize_whitespace]
+
+  weather_protection_evidence:
+    required: false
+    sources:
+      - { type: spec_table, key_contains: ["water", "weather", "qualities", "windproof", "breathable", "membrane", "column"], join_all: true }
+      - { type: evidence_regex, patterns: ["\\b(?:waterproof|water-resistant|water resistant|water-repellent|water repellent|windproof|wind[- ]resistant|showerproof|breathable|gore-tex|water column|taped seams|dwr|teflon)\\b"] }
+    transforms: [strip, normalize_whitespace]
+
+  hood_evidence:
+    required: false
+    sources:
+      - { type: spec_table, key_contains: ["hood", "collar"], join_all: true }
+      - { type: evidence_regex, patterns: ["\\b(?:hood|hooded|removable hood|detachable hood|stow-away|drawstring hood|turn-down collar)\\b"] }
+    transforms: [strip, normalize_whitespace]
+
+  length_evidence:
+    required: false
+    sources:
+      - { type: spec_table, key_contains: ["length", "total length", "back length"], join_all: true }
+      - { type: evidence_regex, patterns: ["\\b(?:mini|midi|maxi|cropped|mid[- ]length|full[- ]length|knee[- ]length|hip[- ]length|thigh[- ]length|total length|back length|center back)\\b"] }
+    transforms: [strip, normalize_whitespace]
+
+  neckline_and_sleeve_evidence:
+    required: false
+    sources:
+      - { type: spec_table, key_contains: ["neckline", "sleeve"], join_all: true }
+      - { type: evidence_regex, patterns: ["\\b(?:v-neck|crew neck|halter|boat-neck|off[- ]the[- ]shoulder|long sleeve|short sleeve|sleeveless)\\b"] }
+    transforms: [strip, normalize_whitespace]
+
+  lining_evidence:
+    required: false
+    sources:
+      - { type: spec_table, key_contains: ["lining"], join_all: true }
+      - { type: evidence_regex, patterns: ["\\b(?:fully lined|unlined|lined|lining)\\b"] }
+    transforms: [strip, normalize_whitespace]
+
+  occasion_and_season_evidence:
+    required: false
+    sources:
+      - { type: spec_table, key_contains: ["occasion", "season", "formality", "sport"], join_all: true }
+      - { type: evidence_regex, patterns: ["\\b(?:formal|wedding|cocktail|casual|winter|autumn|summer|spring|hiking|snowboarding|workwear)\\b"] }
+    transforms: [strip, normalize_whitespace]

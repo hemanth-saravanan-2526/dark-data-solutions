@@ -1,0 +1,1028 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Dark Data Solutions · Scraping Console</title>
+  <style>
+    :root {
+      --navy: #1e3a8a;
+      --blue: #2563eb;
+      --blue-soft: #eff6ff;
+      --ink: #0f172a;
+      --muted: #64748b;
+      --line: #e2e8f0;
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --green: #16a34a;
+      --green-soft: #dcfce7;
+      --amber: #d97706;
+      --amber-soft: #fef3c7;
+      --red: #dc2626;
+      --red-soft: #fee2e2;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    }
+    .wrap { max-width: 1260px; margin: 20px auto; padding: 0 18px 40px; }
+
+    /* Header */
+    .header {
+      background: var(--navy);
+      color: #fff;
+      border-radius: 10px;
+      padding: 18px 22px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .header h1 { margin: 0; font-size: 18px; letter-spacing: -0.01em; }
+    .header p { margin: 3px 0 0; font-size: 12.5px; color: #c7d2fe; }
+    .header-right { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+    .health-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.12);
+      font-size: 12px;
+      color: #e0e7ff;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; }
+    .dot.ok { background: #4ade80; }
+    .dot.err { background: #f87171; }
+    .tabs {
+      display: inline-flex;
+      background: rgba(15, 23, 42, 0.28);
+      border-radius: 8px;
+      padding: 3px;
+      gap: 2px;
+    }
+    .tabs button {
+      border: 0;
+      background: none;
+      color: #dbeafe;
+      font: inherit;
+      font-size: 13px;
+      padding: 6px 14px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .tabs button.active {
+      background: #fff;
+      color: var(--navy);
+      font-weight: 600;
+    }
+
+    .view { display: none; margin-top: 18px; }
+    .view.active { display: block; }
+
+    /* Cards & Layout */
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 18px 20px;
+      margin-bottom: 16px;
+    }
+    .card-title {
+      margin: 0 0 4px;
+      font-size: 15px;
+      color: var(--navy);
+      font-weight: 700;
+    }
+    .sub { color: var(--muted); font-size: 12.5px; margin-bottom: 14px; }
+
+    /* Form */
+    .form-grid {
+      display: grid;
+      grid-template-columns: 2fr 1fr 0.7fr auto;
+      gap: 12px;
+      align-items: end;
+    }
+    label.field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 600; color: var(--muted); }
+    input, select {
+      font: inherit;
+      font-size: 13.5px;
+      padding: 9px 11px;
+      border: 1px solid #cbd5e1;
+      border-radius: 7px;
+      background: #fff;
+      color: var(--ink);
+      width: 100%;
+    }
+    input:focus, select:focus { outline: 2px solid #93c5fd; border-color: var(--blue); }
+    .btn {
+      font: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 9px 16px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      text-decoration: none;
+    }
+    .btn-primary { background: var(--blue); color: #fff; }
+    .btn-primary:hover { background: #1d4ed8; }
+    .btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-outline { background: #fff; color: var(--ink); border-color: #cbd5e1; }
+    .btn-outline:hover { background: #f1f5f9; }
+    .btn-sm { padding: 6px 11px; font-size: 12px; }
+
+    details.adv { margin-top: 12px; }
+    details.adv summary {
+      cursor: pointer;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--blue);
+      user-select: none;
+    }
+    .adv-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--line);
+    }
+
+    /* Pipeline Stepper & Live Console */
+    .stepper {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .step-box {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 12px 14px;
+      background: #f8fafc;
+    }
+    .step-box.running { border-color: var(--blue); background: var(--blue-soft); }
+    .step-box.done { border-color: #86efac; background: #f0fdf4; }
+    .step-box.failed { border-color: #fca5a5; background: #fef2f2; }
+    .step-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .step-name { font-weight: 700; font-size: 13px; }
+    .step-meta { font-size: 12px; color: var(--muted); margin-top: 5px; }
+    .pbar {
+      height: 7px;
+      background: #e2e8f0;
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 8px;
+    }
+    .pbar > i { display: block; height: 100%; background: var(--blue); width: 0%; transition: width 0.25s ease; }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+    .b-pending { background: #e2e8f0; color: #475569; }
+    .b-running { background: #dbeafe; color: var(--navy); }
+    .b-done { background: var(--green-soft); color: #166534; }
+    .b-failed { background: var(--red-soft); color: #991b1b; }
+    .b-warn { background: var(--amber-soft); color: #92400e; }
+
+    .console {
+      background: #0f172a;
+      color: #e2e8f0;
+      border-radius: 8px;
+      padding: 12px 14px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.55;
+      max-height: 230px;
+      overflow-y: auto;
+    }
+    .log-line { white-space: pre-wrap; word-break: break-word; }
+    .log-ts { color: #64748b; }
+    .log-st { color: #60a5fa; font-weight: 600; }
+    .log-warn { color: #fbbf24; }
+    .log-err { color: #f87171; }
+
+    /* KPI Strip & Output Explorer */
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .kpi {
+      background: #fff;
+      border: 1px solid var(--line);
+      border-top: 3px solid var(--blue);
+      border-radius: 8px;
+      padding: 11px 12px;
+    }
+    .kpi small { display: block; font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; }
+    .kpi strong { display: block; font-size: 20px; margin-top: 3px; color: var(--navy); }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+    .chip {
+      font-size: 12px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: var(--blue-soft);
+      color: var(--navy);
+      border: 1px solid #bfdbfe;
+    }
+
+    .subtabs {
+      display: inline-flex;
+      background: #f1f5f9;
+      padding: 3px;
+      border-radius: 7px;
+      gap: 2px;
+      margin-bottom: 12px;
+    }
+    .subtabs button {
+      border: 0;
+      background: none;
+      font: inherit;
+      font-size: 12.5px;
+      padding: 6px 12px;
+      border-radius: 5px;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .subtabs button.active {
+      background: #fff;
+      color: var(--ink);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.08);
+    }
+
+    .tbl-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th {
+      text-align: left;
+      font-size: 11.5px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      padding: 8px;
+      border-bottom: 1px solid var(--line);
+      white-space: nowrap;
+    }
+    td { padding: 8px; border-bottom: 1px solid #f1f5f9; vertical-align: top; }
+    tr.clickable { cursor: pointer; }
+    tr.clickable:hover { background: #f8fafc; }
+
+    .qa-bar { display: inline-block; width: 150px; height: 9px; background: #e2e8f0; border-radius: 999px; overflow: hidden; vertical-align: middle; margin-right: 8px; }
+    .qa-bar > i { display: block; height: 100%; background: var(--blue); }
+
+    .alert {
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      margin-bottom: 12px;
+    }
+    .alert-err { background: var(--red-soft); color: #991b1b; border: 1px solid #fecaca; }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.55);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 50;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: #fff;
+      border-radius: 12px;
+      max-width: 880px;
+      width: 100%;
+      max-height: 88vh;
+      overflow-y: auto;
+      padding: 20px 24px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
+    }
+    .modal-grid { display: grid; grid-template-columns: 180px 1fr; gap: 18px; margin-top: 12px; }
+    .modal-img { width: 180px; height: 220px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); background: #f1f5f9; }
+    .kv-grid { display: grid; grid-template-columns: 200px 1fr; gap: 4px 12px; font-size: 12.5px; }
+    .kv-k { color: var(--muted); font-weight: 600; border-bottom: 1px solid #f1f5f9; padding: 4px 0; }
+    .kv-v { border-bottom: 1px solid #f1f5f9; padding: 4px 0; }
+
+    /* Phase 2 Dashboard Preview */
+    .phase2-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-top: 14px; }
+    .phase2-box {
+      border: 1px dashed #94a3b8;
+      border-radius: 8px;
+      padding: 14px;
+      background: #f8fafc;
+    }
+    .phase2-box h4 { margin: 0 0 5px; color: var(--navy); font-size: 14px; }
+    .phase2-box p { margin: 0; font-size: 12.5px; color: var(--muted); }
+
+    @media (max-width: 960px) {
+      .form-grid, .adv-grid, .stepper, .kpis, .phase2-grid, .modal-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="header">
+      <div>
+        <h1>Dark Data Solutions · Scraping Console</h1>
+        <p>Phase 1: 25-PDP Stratified Discovery · Orchestrator HTML Fetch · Configurable Content Extraction</p>
+      </div>
+      <div class="header-right">
+        <div class="health-pill" id="orch-health">
+          <span class="dot" id="orch-dot"></span>
+          <span id="orch-text">Checking Orchestrator...</span>
+        </div>
+        <div class="health-pill" id="llm-health">
+          <span class="dot" id="llm-dot"></span>
+          <span id="llm-text">Checking AI Rules...</span>
+        </div>
+        <nav class="tabs" id="main-tabs">
+          <button data-tab="run" class="active">Run Scraper</button>
+          <button data-tab="history">Previous Runs (<span id="runs-count">0</span>)</button>
+          <button data-tab="dashboard">Dashboard (Phase 2)</button>
+        </nav>
+      </div>
+    </header>
+
+    <!-- TAB 1: RUN SCRAPER -->
+    <section id="view-run" class="view active">
+      <div class="card">
+        <h2 class="card-title">Start New Scrape</h2>
+        <p class="sub">Enter a listing or category URL. Stage 1 auto-detects sorting, captures Page-1 filters, and samples ~25 PDPs before Orchestrator extraction.</p>
+        <div id="form-error" class="alert alert-err" style="display:none"></div>
+        <form id="scrape-form">
+          <div class="form-grid">
+            <label class="field">
+              E-Commerce Listing / Category URL
+              <input id="inp-url" type="url" required placeholder="https://www.zalando.ie/mens-clothing-jackets/" />
+            </label>
+            <label class="field">
+              Extraction Rule Pack
+              <select id="inp-rules"></select>
+            </label>
+            <label class="field">
+              Fetch Mode
+              <select id="inp-mode">
+                <option value="live">Live (Orchestrator)</option>
+                <option value="mock">Mock (Offline Fixtures)</option>
+              </select>
+            </label>
+            <button id="start-btn" type="submit" class="btn btn-primary">Start Scrape</button>
+          </div>
+          <details class="adv">
+            <summary>Advanced Options</summary>
+            <div class="adv-grid">
+              <label class="field">
+                Run ID (optional)
+                <input id="inp-run-id" type="text" placeholder="auto-generated" />
+              </label>
+              <label class="field">
+                Concurrency
+                <input id="inp-concurrency" type="number" min="1" max="8" value="2" />
+              </label>
+              <label class="field">
+                PDP Limit (optional smoke test)
+                <input id="inp-limit" type="number" min="1" max="25" placeholder="All (~25)" />
+              </label>
+              <label class="field">
+                Expected Text (optional)
+                <input id="inp-expected" type="text" placeholder="e.g. Add to bag" />
+              </label>
+            </div>
+          </details>
+        </form>
+      </div>
+
+      <!-- Live Backend Process Panel -->
+      <div id="process-card" class="card" style="display:none">
+        <div class="toolbar">
+          <div>
+            <h2 class="card-title">Backend Process · <span id="proc-run-id">-</span></h2>
+            <div class="sub" style="margin-bottom:0" id="proc-subtitle">Waiting to start...</div>
+          </div>
+          <span id="proc-status-badge" class="badge b-pending">queued</span>
+        </div>
+        <div class="stepper">
+          <div id="step-discover" class="step-box">
+            <div class="step-head">
+              <span class="step-name">1. 25-PDP Discovery</span>
+              <span id="badge-discover" class="badge b-pending">pending</span>
+            </div>
+            <div id="meta-discover" class="step-meta">Auto-sort, Page-1 filters &amp; stratified sampling</div>
+          </div>
+          <div id="step-fetch" class="step-box">
+            <div class="step-head">
+              <span class="step-name">2. Orchestrator Fetch</span>
+              <span id="badge-fetch" class="badge b-pending">pending</span>
+            </div>
+            <div id="meta-fetch" class="step-meta">0 / 0 PDPs fetched</div>
+            <div class="pbar"><i id="fetch-pbar"></i></div>
+          </div>
+          <div id="step-extract" class="step-box">
+            <div class="step-head">
+              <span class="step-name">3. Content Extraction</span>
+              <span id="badge-extract" class="badge b-pending">pending</span>
+            </div>
+            <div id="meta-extract" class="step-meta">Rule-based parsing &amp; QA report</div>
+          </div>
+        </div>
+        <div id="backend-console" class="console"></div>
+      </div>
+
+      <!-- Output Explorer -->
+      <div id="output-card" class="card" style="display:none">
+        <div class="toolbar">
+          <div>
+            <h2 class="card-title">Scrape Output · <span id="out-run-id">-</span></h2>
+            <div class="sub" style="margin-bottom:0" id="out-url-line"></div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+            <select id="rerun-rules-select" style="width:auto;padding:6px 10px;font-size:12px"></select>
+            <button id="rerun-extract-btn" type="button" class="btn btn-outline btn-sm">Re-run Extract</button>
+            <button id="synthesize-rules-btn" type="button" class="btn btn-outline btn-sm">AI Synthesize Rules</button>
+            <a id="dl-csv" class="btn btn-primary btn-sm" href="#">Download CSV</a>
+            <a id="dl-jsonl" class="btn btn-outline btn-sm" href="#">JSONL</a>
+            <a id="dl-urls" class="btn btn-outline btn-sm" href="#">pdp_urls.txt</a>
+            <a id="dl-qa" class="btn btn-outline btn-sm" href="#">QA JSON</a>
+          </div>
+        </div>
+        <div id="synth-banner" class="alert" style="display:none;background:var(--blue-soft);color:var(--navy);border:1px solid #bfdbfe"></div>
+
+        <div class="kpis" id="out-kpis"></div>
+        <div id="out-filters" class="chip-row"></div>
+
+        <div class="subtabs" id="out-subtabs">
+          <button data-sub="products" class="active">Extracted Products</button>
+          <button data-sub="qa">Attribute QA Fill Rates</button>
+          <button data-sub="manifest">Fetch Manifest</button>
+        </div>
+
+        <div id="sub-products">
+          <div class="toolbar">
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <input id="prod-search" type="text" placeholder="Search brand, product, SKU, colour..." style="width:280px;padding:6px 10px;font-size:12.5px" />
+              <select id="prod-seg" style="width:auto;padding:6px 10px;font-size:12.5px">
+                <option value="all">All Segments</option>
+                <option value="Best seller">Best seller</option>
+                <option value="Long tail">Long tail</option>
+              </select>
+            </div>
+            <span class="sub" style="margin:0">Click any row to inspect specs &amp; dark data</span>
+          </div>
+          <div class="tbl-wrap">
+            <table id="products-table"></table>
+          </div>
+        </div>
+
+        <div id="sub-qa" style="display:none">
+          <div class="tbl-wrap"><table id="qa-table"></table></div>
+        </div>
+
+        <div id="sub-manifest" style="display:none">
+          <div class="tbl-wrap"><table id="manifest-table"></table></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: PREVIOUS RUNS -->
+    <section id="view-history" class="view">
+      <div class="card">
+        <div class="toolbar">
+          <div>
+            <h2 class="card-title">Saved Scrape Runs</h2>
+            <p class="sub" style="margin-bottom:0">Inspect any completed run locally or re-extract with an updated rule pack without calling the Orchestrator.</p>
+          </div>
+          <button id="refresh-runs-btn" type="button" class="btn btn-outline btn-sm">Refresh</button>
+        </div>
+        <div class="tbl-wrap"><table id="runs-table"></table></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: DASHBOARD (PHASE 2) -->
+    <section id="view-dashboard" class="view">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+          <div>
+            <h2 class="card-title">Generic Dark Data Dashboard · Phase 2 (Coming Next)</h2>
+            <p class="sub" style="margin-bottom:0">
+              Once Phase 2 LLM enrichment &amp; search auditing are wired in, this tab will render the interactive 4-tab executive dashboard directly from any completed run.
+            </p>
+          </div>
+          <span class="badge b-running" id="dash-active-run">No run selected</span>
+        </div>
+        <div class="phase2-grid">
+          <div class="phase2-box">
+            <h4>1. Executive Summary</h4>
+            <p>KPI scorecards, Today vs. After Enrichment attribute bars, and LLM-synthesized key catalog findings.</p>
+          </div>
+          <div class="phase2-box">
+            <h4>2. Data Coverage &amp; Issues</h4>
+            <p>Filterable vs. On-page vs. Missing breakdown by segment &amp; product type, plus flagged contradictions.</p>
+          </div>
+          <div class="phase2-box">
+            <h4>3. Search Discovery Audit</h4>
+            <p>Live shopper query grading (Match / Not confirmed / Wrong) and simulated post-enrichment findability lift.</p>
+          </div>
+          <div class="phase2-box">
+            <h4>4. Product Detail Simulator</h4>
+            <p>Side-by-side Before vs. After PDP view, simulated shopper filter panel, and Brand Approval export queue.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Product Detail Modal -->
+  <div id="prod-modal" class="modal-backdrop">
+    <div class="modal">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px">
+        <div>
+          <h3 id="m-title" style="margin:0;color:var(--navy);font-size:17px"></h3>
+          <div id="m-meta" class="sub" style="margin:4px 0 0"></div>
+        </div>
+        <button id="m-close" type="button" class="btn btn-outline btn-sm">Close</button>
+      </div>
+      <div class="modal-grid">
+        <img id="m-img" class="modal-img" alt="Product" />
+        <div id="m-fields"></div>
+      </div>
+      <div id="m-extra" style="margin-top:16px"></div>
+    </div>
+  </div>
+
+  <script>
+    const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+    let activeRunData = null;
+    let activeJobTimer = null;
+    let availableRules = [];
+
+    // Main tab switching
+    function showTab(name) {
+      document.querySelectorAll("#main-tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+      document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + name));
+      if (name === "history") loadRunsList();
+    }
+    document.querySelectorAll("#main-tabs button").forEach((btn) => {
+      btn.addEventListener("click", () => showTab(btn.dataset.tab));
+    });
+
+    // Output sub-tabs
+    document.querySelectorAll("#out-subtabs button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const sub = btn.dataset.sub;
+        document.querySelectorAll("#out-subtabs button").forEach((b) => b.classList.toggle("active", b === btn));
+        ["products", "qa", "manifest"].forEach((k) => {
+          document.getElementById("sub-" + k).style.display = k === sub ? "" : "none";
+        });
+      });
+    });
+
+    async function fetchJson(url, opts) {
+      const res = await fetch(url, opts);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    async function loadHealth() {
+      const dot = document.getElementById("orch-dot");
+      const txt = document.getElementById("orch-text");
+      const llmDot = document.getElementById("llm-dot");
+      const llmTxt = document.getElementById("llm-text");
+      try {
+        const data = await fetchJson("/api/health");
+        if (data.orchestrator && data.orchestrator.ok) {
+          dot.className = "dot ok";
+          txt.textContent = `Orchestrator Online (${data.orchestrator.running}/${data.orchestrator.max_running} active)`;
+        } else {
+          dot.className = "dot err";
+          txt.textContent = "Orchestrator Offline (Mock mode available)";
+        }
+        if (data.llm) {
+          if (data.llm.configured) {
+            llmDot.className = "dot ok";
+            llmTxt.textContent = `AI Rules: ${data.llm.model} Ready`;
+          } else {
+            llmDot.className = "dot err";
+            llmTxt.textContent = `AI Rules: Set OPENAI_API_KEY in .env`;
+          }
+        }
+      } catch {
+        dot.className = "dot err";
+        txt.textContent = "Backend unreachable";
+        llmDot.className = "dot err";
+        llmTxt.textContent = "AI Rules unavailable";
+      }
+    }
+
+    async function loadRules() {
+      try {
+        const data = await fetchJson("/api/rules");
+        availableRules = data.rules || [];
+        const sel = document.getElementById("inp-rules");
+        const reSel = document.getElementById("rerun-rules-select");
+        const optionsHtml = availableRules.map((r) => `<option value="${esc(r)}"${r === "apparel_outerwear.yaml" ? " selected" : ""}>${esc(r)}</option>`).join("");
+        sel.innerHTML = optionsHtml;
+        reSel.innerHTML = optionsHtml;
+      } catch {}
+    }
+
+    async function loadRunsList() {
+      try {
+        const data = await fetchJson("/api/runs");
+        const runs = data.runs || [];
+        document.getElementById("runs-count").textContent = String(runs.length);
+        const tbl = document.getElementById("runs-table");
+        if (!runs.length) {
+          tbl.innerHTML = '<tr><td class="sub">No saved runs found yet. Start a scrape in the Run Scraper tab.</td></tr>';
+          return;
+        }
+        tbl.innerHTML = "<tr><th>Run ID</th><th>Source URL</th><th>Sampled</th><th>Fetched</th><th>Extracted</th><th>Updated</th><th></th></tr>" +
+          runs.map((r) => `
+            <tr>
+              <td><b>${esc(r.run_id)}</b></td>
+              <td style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.input_url || "—")}</td>
+              <td>${r.sampled_count}</td>
+              <td>${r.fetched_count}</td>
+              <td>${r.extracted_count}</td>
+              <td style="font-size:12px;color:var(--muted)">${esc((r.updated_at || "").slice(0, 19).replace("T", " "))}</td>
+              <td><button class="btn btn-outline btn-sm" onclick="openRun('${esc(r.run_id)}')">Open Output</button></td>
+            </tr>
+          `).join("");
+      } catch {}
+    }
+
+    async function openRun(runId) {
+      const detail = await fetchJson(`/api/runs/${encodeURIComponent(runId)}`);
+      renderRunOutput(detail);
+      showTab("run");
+      document.getElementById("output-card").scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    window.openRun = openRun;
+
+    const DEFAULT_STAGE_META = {
+      discover: "Auto-sort, Page-1 filters & stratified sampling",
+      fetch: "0 / 0 PDPs fetched",
+      extract: "Rule-based parsing & QA report",
+    };
+
+    function updateStageUi(job) {
+      document.getElementById("process-card").style.display = "";
+      document.getElementById("proc-run-id").textContent = job.run_id;
+      document.getElementById("proc-subtitle").textContent = `${job.url} · mode=${job.mode} · rules=${job.rules}`;
+
+      const badge = document.getElementById("proc-status-badge");
+      badge.textContent = job.status;
+      badge.className = "badge " + (job.status === "completed" ? "b-done" : job.status === "failed" ? "b-failed" : job.status === "running" ? "b-running" : "b-pending");
+
+      ["discover", "fetch", "extract"].forEach((st) => {
+        const info = (job.stages && job.stages[st]) || { status: "pending" };
+        const box = document.getElementById("step-" + st);
+        const stBadge = document.getElementById("badge-" + st);
+        const metaEl = document.getElementById("meta-" + st);
+        box.className = "step-box " + (info.status !== "pending" ? info.status : "");
+        stBadge.textContent = info.status;
+        stBadge.className = "badge b-" + info.status;
+
+        if (st === "fetch") {
+          const pct = info.status === "pending"
+            ? 0
+            : (job.fetch_total ? Math.round((job.fetch_done / job.fetch_total) * 100) : 0);
+          document.getElementById("fetch-pbar").style.width = `${pct}%`;
+        }
+
+        if (info.status === "failed") {
+          metaEl.textContent = (info.summary && info.summary.error) || "Stage failed";
+        } else if (info.status === "pending") {
+          metaEl.textContent = DEFAULT_STAGE_META[st];
+        } else if (st === "discover" && info.summary) {
+          metaEl.textContent =
+            `${info.summary.sampled_count} sampled of ${info.summary.total_products_detected} (${info.summary.traversal_mode}, ${info.summary.filter_facets_count} filters)`;
+        } else if (st === "fetch") {
+          if (info.summary) {
+            metaEl.textContent =
+              `${info.summary.succeeded} succeeded · ${info.summary.retryable_failed} retryable · ${info.summary.permanent_failed} 404`;
+          } else {
+            metaEl.textContent = `${job.fetch_done} / ${job.fetch_total} PDPs fetched`;
+          }
+        } else if (st === "extract" && info.summary) {
+          metaEl.textContent =
+            `${info.summary.total_pages} extracted · ${info.summary.pages_with_missing_required} missing required`;
+        }
+      });
+
+      const con = document.getElementById("backend-console");
+      con.innerHTML = (job.logs || []).map((l) => {
+        const cls = l.level === "error" ? "log-err" : l.level === "warn" ? "log-warn" : "";
+        return `<div class="log-line"><span class="log-ts">[${esc((l.ts || "").slice(11, 19))}]</span> <span class="log-st">[${esc(l.stage)}]</span> <span class="${cls}">${esc(l.message)}</span></div>`;
+      }).join("");
+      con.scrollTop = con.scrollHeight;
+    }
+
+    function renderRunOutput(detail) {
+      activeRunData = detail;
+      const card = document.getElementById("output-card");
+      card.style.display = "";
+      document.getElementById("out-run-id").textContent = detail.run_id;
+      document.getElementById("dash-active-run").textContent = `Loaded run: ${detail.run_id} (${(detail.products || []).length} products)`;
+
+      const s = detail.summary || {};
+      const disc = s.discovery || {};
+      const qa = detail.qa_report || {};
+      const manifest = detail.fetch_manifest || [];
+      const fetchedOk = manifest.filter((m) => m.ok).length;
+
+      const siteRuleNote = qa.site_rules_used ? ` · site_rules=${qa.site_rules_used}` : "";
+      document.getElementById("out-url-line").textContent =
+        s.input_url ? `${s.input_url} · sort=${s.sort_source || "-"} · mode=${s.mode || "-"}${siteRuleNote}` : siteRuleNote.replace(/^ · /, "");
+
+      const baseDl = `/api/runs/${encodeURIComponent(detail.run_id)}/download`;
+      document.getElementById("dl-csv").href = `${baseDl}/extracted_products.csv`;
+      document.getElementById("dl-jsonl").href = `${baseDl}/extracted_products.jsonl`;
+      document.getElementById("dl-urls").href = `${baseDl}/pdp_urls.txt`;
+      document.getElementById("dl-qa").href = `${baseDl}/extraction_qa_report.json`;
+
+      const catalogN = disc.total_products_detected || (detail.sampled_meta[0] && detail.sampled_meta[0].total_catalog_products) || "—";
+      document.getElementById("out-kpis").innerHTML = [
+        ["Catalog Size", catalogN],
+        ["Sampled PDPs", (detail.sampled_meta || []).length],
+        ["Fetched HTMLs", `${fetchedOk}/${manifest.length}`],
+        ["Extracted", (detail.products || []).length],
+        ["Page-1 Filters", (detail.listing_filters || []).length],
+        ["Missing Required", qa.pages_with_missing_required ?? 0],
+      ].map(([k, v]) => `<div class="kpi"><small>${k}</small><strong>${esc(v)}</strong></div>`).join("");
+
+      const filters = detail.listing_filters || [];
+      document.getElementById("out-filters").innerHTML = filters.length
+        ? `<span style="font-size:12px;font-weight:600;color:var(--muted);padding:3px 0">Page-1 Filters:</span>` +
+          filters.map((f) => `<span class="chip">${esc(f.name)}${f.options && f.options.length ? ` (${f.options.length})` : ""}</span>`).join("")
+        : "";
+
+      renderProductsTable();
+      renderQaTable(qa);
+      renderManifestTable(manifest);
+    }
+
+    function renderProductsTable() {
+      if (!activeRunData) return;
+      const q = (document.getElementById("prod-search").value || "").toLowerCase();
+      const seg = document.getElementById("prod-seg").value;
+      const products = (activeRunData.products || []).filter((p) => {
+        if (seg !== "all" && p.segment !== seg) return false;
+        if (!q) return true;
+        return [p.brand, p.product_name, p.sku, p.colour].some((v) => String(v || "").toLowerCase().includes(q));
+      });
+
+      const tbl = document.getElementById("products-table");
+      tbl.innerHTML = "<tr><th>#</th><th>Rank</th><th>Segment</th><th>Brand</th><th>Product Name</th><th>SKU</th><th>Price</th><th>Colour</th><th>KV</th><th>Flags</th></tr>" +
+        products.map((p, idx) => {
+          const dupCnt = Object.keys(p.duplicate_spec_keys || {}).length;
+          return `<tr class="clickable" data-idx="${esc(p.sample_index ?? idx)}">
+            <td>${esc(p.sample_index ?? idx + 1)}</td>
+            <td>${esc(p.rank ?? "—")}</td>
+            <td><span class="badge ${p.segment === "Best seller" ? "b-running" : "b-pending"}">${esc(p.segment || "—")}</span></td>
+            <td><b>${esc(p.brand || "—")}</b></td>
+            <td>${esc(p.product_name || p.title || "—")}</td>
+            <td style="font-family:monospace;font-size:12px">${esc(p.sku || "—")}</td>
+            <td>${p.price != null ? esc(`${p.price} ${p.currency || ""}`) : "—"}</td>
+            <td>${esc(p.colour || "—")}</td>
+            <td>${(p.kv_pairs || []).length}</td>
+            <td>${dupCnt ? `<span class="badge b-warn">${dupCnt} dup spec</span>` : '<span class="badge b-done">OK</span>'}</td>
+          </tr>`;
+        }).join("");
+
+      tbl.querySelectorAll("tr.clickable").forEach((tr) => {
+        tr.addEventListener("click", () => {
+          const target = products.find((p, i) => String(p.sample_index ?? i) === tr.dataset.idx);
+          if (target) openProductModal(target);
+        });
+      });
+    }
+
+    function renderQaTable(qa) {
+      const rates = (qa && qa.field_fill_rates_pct) || {};
+      const counts = (qa && qa.field_fill_counts) || {};
+      const total = (qa && qa.total_pages) || 0;
+      document.getElementById("qa-table").innerHTML = "<tr><th>Field</th><th>Fill Rate</th><th>Filled</th></tr>" +
+        Object.entries(rates).map(([k, pct]) => `
+          <tr>
+            <td><b>${esc(k)}</b></td>
+            <td><span class="qa-bar"><i style="width:${pct}%"></i></span> <b>${pct}%</b></td>
+            <td>${counts[k] ?? 0} / ${total}</td>
+          </tr>
+        `).join("");
+    }
+
+    function renderManifestTable(manifest) {
+      document.getElementById("manifest-table").innerHTML = "<tr><th>URL</th><th>Result</th><th>Strategy</th><th>Attempts</th><th>Latency</th><th>Size</th></tr>" +
+        manifest.map((m) => `
+          <tr>
+            <td style="max-width:440px;word-break:break-all"><a href="${esc(m.url)}" target="_blank" rel="noopener">${esc(m.url)}</a></td>
+            <td><span class="badge ${m.ok ? "b-done" : "b-failed"}">${esc(m.agent_result)}</span></td>
+            <td style="font-family:monospace;font-size:12px">${esc(m.strategy || "—")}</td>
+            <td>${esc(m.attempts)}</td>
+            <td>${m.tat_ms != null ? esc(`${Math.round(m.tat_ms)} ms`) : "—"}</td>
+            <td>${m.content_length != null ? esc(`${Math.round(m.content_length / 1024)} KB`) : "—"}</td>
+          </tr>
+        `).join("");
+    }
+
+    function openProductModal(p) {
+      document.getElementById("m-title").textContent = `${p.brand ? p.brand + " · " : ""}${p.product_name || p.title || p.source_url}`;
+      document.getElementById("m-meta").innerHTML =
+        `Sample #${esc(p.sample_index ?? "—")} · Rank ${esc(p.rank ?? "—")} (${esc(p.segment || "—")}) · SKU <code>${esc(p.sku || "—")}</code> · ` +
+        `<a href="${esc(p.source_url)}" target="_blank" rel="noopener">Open Product Page &#8599;</a>`;
+
+      const img = document.getElementById("m-img");
+      img.src = p.primary_image_url || "";
+      img.style.display = p.primary_image_url ? "" : "none";
+
+      const ef = p.extracted_fields || {};
+      const evidenceRows = Object.entries(ef).filter(([k, v]) => v != null && k !== "specifications" && k !== "gallery_images" && k !== "description");
+      document.getElementById("m-fields").innerHTML = `<div class="kv-grid">` +
+        evidenceRows.map(([k, v]) => `<div class="kv-k">${esc(k)}</div><div class="kv-v">${esc(Array.isArray(v) ? v.join(", ") : v)}</div>`).join("") +
+        `</div>`;
+
+      const dups = p.duplicate_spec_keys || {};
+      let extraHtml = "";
+      if (Object.keys(dups).length) {
+        extraHtml += `<div class="alert alert-err"><b>Conflicting Spec Keys Detected:</b> ` +
+          Object.entries(dups).map(([k, vals]) => `${esc(k)} = [${vals.map(esc).join(" | ")}]`).join("; ") + `</div>`;
+      }
+
+      const bullets = (p.dark_data && p.dark_data.product_bullets) || [];
+      if (p.description || bullets.length) {
+        extraHtml += `<h4 style="margin:12px 0 6px;color:var(--navy)">Product Description &amp; Highlights</h4>`;
+        if (bullets.length) {
+          extraHtml += `<ul style="margin:4px 0 10px 18px;padding:0;font-size:12.5px">` +
+            bullets.map((b) => `<li style="margin-bottom:2px">${esc(b)}</li>`).join("") + `</ul>`;
+        } else if (p.description) {
+          extraHtml += `<p style="margin:4px 0 10px;font-size:12.5px;color:var(--ink)">${esc(p.description)}</p>`;
+        }
+      }
+
+      const kvs = p.kv_pairs || [];
+      extraHtml += `<h4 style="margin:12px 0 6px;color:var(--navy)">Extracted Specifications (kv_pairs)</h4>`;
+      if (kvs.length) {
+        extraHtml += `<div class="kv-grid">` +
+          kvs.map((pair) => {
+            const i = pair.indexOf("=");
+            return `<div class="kv-k">${esc(pair.slice(0, i))}</div><div class="kv-v">${esc(pair.slice(i + 1))}</div>`;
+          }).join("") + `</div>`;
+      } else {
+        extraHtml += `<p class="sub" style="margin:4px 0 8px">No structured key-value specs on this page.</p>`;
+      }
+
+      const meas = p.measurements || [];
+      const fits = p.fit_and_sizing_notes || [];
+      if (meas.length || fits.length) {
+        extraHtml += `<h4 style="margin:12px 0 6px;color:var(--navy)">Measurements &amp; Fit Notes</h4><div class="kv-grid">`;
+        if (meas.length) extraHtml += `<div class="kv-k">Measurements</div><div class="kv-v">${esc(meas.join(" · "))}</div>`;
+        if (fits.length) extraHtml += `<div class="kv-k">Fit &amp; Sizing</div><div class="kv-v">${esc(fits.join(" · "))}</div>`;
+        extraHtml += `</div>`;
+      }
+
+      const accordions = (p.dark_data && p.dark_data.accordions) || [];
+      if (accordions.length) {
+        extraHtml += `<h4 style="margin:12px 0 6px;color:var(--navy)">Tabs &amp; Accordions</h4>` +
+          accordions.map((acc) => `
+            <details style="margin-bottom:6px;border:1px solid var(--line);border-radius:6px;padding:6px 10px;background:#f8fafc">
+              <summary style="cursor:pointer;font-weight:600;font-size:12.5px;color:var(--navy)">${esc(acc.heading || "Details")}</summary>
+              <div style="margin-top:6px;font-size:12.5px;color:var(--ink);white-space:pre-wrap">${esc(acc.body || "")}</div>
+            </details>
+          `).join("");
+      }
+
+      document.getElementById("m-extra").innerHTML = extraHtml;
+      document.getElementById("prod-modal").classList.add("open");
+    }
+
+    document.getElementById("m-close").addEventListener("click", () => document.getElementById("prod-modal").classList.remove("open"));
+    document.getElementById("prod-modal").addEventListener("click", (e) => {
+      if (e.target.id === "prod-modal") e.target.classList.remove("open");
+    });
+    document.getElementById("prod-search").addEventListener("input", renderProductsTable);
+    document.getElementById("prod-seg").addEventListener("change", renderProductsTable);
+    document.getElementById("refresh-runs-btn").addEventListener("click", loadRunsList);
+
+    document.getElementById("rerun-extract-btn").addEventListener("click", async () => {
+      if (!activeRunData) return;
+      const rules = document.getElementById("rerun-rules-select").value;
+      await fetchJson(`/api/runs/${encodeURIComponent(activeRunData.run_id)}/extract`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rules }),
+      });
+      await openRun(activeRunData.run_id);
+    });
+
+    document.getElementById("synthesize-rules-btn").addEventListener("click", async () => {
+      if (!activeRunData) return;
+      const btn = document.getElementById("synthesize-rules-btn");
+      const banner = document.getElementById("synth-banner");
+      const rules = document.getElementById("rerun-rules-select").value;
+      btn.disabled = true;
+      banner.style.display = "";
+      banner.textContent = "Analyzing cached HTML snapshot with configured LLM rule synthesizer...";
+      try {
+        const res = await fetchJson(`/api/runs/${encodeURIComponent(activeRunData.run_id)}/synthesize-rules`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ rules, force: true }),
+        });
+        const syn = res.synthesis || {};
+        if (syn.status === "synthesized") {
+          banner.textContent = `Synthesized site override for ${syn.domain} via ${syn.model} (targets filled: ${syn.before_filled} -> ${syn.after_filled}).`;
+          await openRun(activeRunData.run_id);
+        } else {
+          banner.textContent = syn.notes || syn.error || `Rule synthesis status: ${syn.status}`;
+        }
+      } catch (err) {
+        banner.textContent = `Rule synthesis failed: ${err.message}`;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("scrape-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errBox = document.getElementById("form-error");
+      errBox.style.display = "none";
+      const btn = document.getElementById("start-btn");
+      btn.disabled = true;
+
+      try {
+        const payload = {
+          url: document.getElementById("inp-url").value.trim(),
+          rules: document.getElementById("inp-rules").value,
+          mode: document.getElementById("inp-mode").value,
+          run_id: document.getElementById("inp-run-id").value.trim() || null,
+          concurrency: Number(document.getElementById("inp-concurrency").value || 2),
+          limit: document.getElementById("inp-limit").value ? Number(document.getElementById("inp-limit").value) : null,
+          expected_text: document.getElementById("inp-expected").value.trim() || null,
+        };
+        const started = await fetchJson("/api/runs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+
+        if (activeJobTimer) clearInterval(activeJobTimer);
+        const poll = async () => {
+          const job = await fetchJson(`/api/jobs/${encodeURIComponent(started.job_id)}`);
+          updateStageUi(job);
+          if (job.status === "completed") {
+            clearInterval(activeJobTimer);
+            btn.disabled = false;
+            await loadRunsList();
+            await openRun(job.run_id);
+          } else if (job.status === "failed") {
+            clearInterval(activeJobTimer);
+            btn.disabled = false;
+            errBox.textContent = job.error || "Scrape job failed. Check backend console above.";
+            errBox.style.display = "";
+          }
+        };
+        await poll();
+        activeJobTimer = setInterval(poll, 1000);
+      } catch (err) {
+        btn.disabled = false;
+        errBox.textContent = err.message;
+        errBox.style.display = "";
+      }
+    });
+
+    loadHealth();
+    loadRules();
+    loadRunsList();
+  </script>
+</body>
+</html>

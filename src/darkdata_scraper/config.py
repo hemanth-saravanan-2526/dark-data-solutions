@@ -1,0 +1,297 @@
+"""Configuration, site profiles, and run workspace management."""
+
+from __future__ import annotations
+
+import os
+import re
+import time
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+import yaml
+from pydantic import BaseModel, Field
+
+PACKAGE_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_SITE_CONFIG_PATH = PACKAGE_ROOT / "configs" / "default_site.yaml"
+DEFAULT_RULES_PATH = PACKAGE_ROOT / "configs" / "rules" / "default_pdp_rules.yaml"
+SITE_RULES_DIR = PACKAGE_ROOT / "configs" / "rules" / "sites"
+
+
+def load_local_env(env_path: Path | None = None) -> None:
+    """Load key=value pairs from .env into os.environ without overwriting existing vars."""
+    candidates = [env_path] if env_path is not None else [Path.cwd() / ".env", PACKAGE_ROOT / ".env"]
+    seen: set[Path] = set()
+    for path in candidates:
+        if path is None:
+            continue
+        resolved = path.resolve()
+        if resolved in seen or not resolved.exists():
+            continue
+        seen.add(resolved)
+        for raw_line in resolved.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            if key.startswith("export "):
+                key = key[len("export ") :].strip()
+            val = val.strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in {'"', "'"}:
+                val = val[1:-1]
+            if key and key not in os.environ:
+                os.environ[key] = val
+
+
+def domain_key_from_url(url: str) -> str:
+    """Extract normalized domain key (e.g. 'simons.ca') from a URL."""
+    host = (urlparse(url).netloc or "").split(":")[0].lower()
+    if host.startswith("www."):
+        host = host[4:]
+    cleaned = re.sub(r"[^a-z0-9.-]+", "-", host).strip(".-")
+    return cleaned or "unknown-site"
+
+
+def site_rules_path_for_url(url: str, site_rules_dir: Path | None = None) -> Path:
+    """Return path to the cached per-domain site override YAML for url."""
+    base_dir = site_rules_dir if site_rules_dir is not None else SITE_RULES_DIR
+    return base_dir / f"{domain_key_from_url(url)}.yaml"
+
+
+def sanitize_run_id(raw_run_id: str | None = None) -> str:
+    """Ensure run_id matches the Orchestrator API contract: [A-Za-z0-9._-]+."""
+    if not raw_run_id:
+        return f"darkdata-{time.strftime('%Y%m%d-%H%M%S')}"
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", raw_run_id.strip()).strip("-")
+    return cleaned or f"darkdata-{time.strftime('%Y%m%d-%H%M%S')}"
+
+
+class DiscoverySettings(BaseModel):
+    """Settings controlling Stage 1 link discovery, sorting, and 25-PDP sampling."""
+
+    sample_size: int = 25
+    best_seller_ratio: float = 0.20
+    best_seller_count: int = 10
+    long_tail_count: int = 15
+    max_pages: int = 50
+    page_jump_threshold: int = 100
+    collapse_variants: bool = True
+    allow_cross_locale: bool = False
+    shopify_json_fallback: bool = True
+    sort_query_keys: list[str] = Field(
+        default_factory=lambda: [
+            "sort",
+            "sort_by",
+            "sortBy",
+            "order",
+            "orderby",
+            "dir",
+            "sortOrder",
+            "s",
+            "Ns",
+        ]
+    )
+    tracking_query_params: list[str] = Field(
+        default_factory=lambda: [
+            "utm_source",
+            "utm_medium",
+            "utm_campaign",
+            "utm_term",
+            "utm_content",
+            "fbclid",
+            "gclid",
+            "srsltid",
+            "ref",
+            "pos",
+            "_pos",
+            "_sid",
+            "_ss",
+        ]
+    )
+    variant_query_params: list[str] = Field(
+        default_factory=lambda: ["variant", "sku", "color", "colour", "colorId", "colourId", "size"]
+    )
+    positive_pdp_patterns: list[str] = Field(
+        default_factory=lambda: [
+            r"/products/[^/?#]+",
+            r"/product/[^/?#]+",
+            r"/p/[^/?#]+",
+            r"/dp/[A-Za-z0-9]{6,}",
+            r"/item/[^/?#]+",
+            r"/pd/[^/?#]+",
+            r"/shop/product/[^/?#]+",
+            r"-[a-z0-9]{6,}-[a-z0-9]{2,}\.html$",
+            r"--\d+-\d+/?$",
+        ]
+    )
+    negative_path_patterns: list[str] = Field(
+        default_factory=lambda: [
+            r"^/$",
+            r"/cart",
+            r"/checkout",
+            r"/account",
+            r"/login",
+            r"/register",
+            r"/wishlist",
+            r"/search",
+            r"/blog",
+            r"/blogs",
+            r"/pages/",
+            r"/policies/",
+            r"/about",
+            r"/contact",
+            r"/faq",
+            r"/help",
+            r"/collections/?$",
+            r"/collections/[^/]+/?$",
+            r"/category/?$",
+            r"/categories/?$",
+        ]
+    )
+    ad_indicators: list[str] = Field(
+        default_factory=lambda: ["sponsored", "promoted", "advertisement", "featured ad"]
+    )
+
+
+class SiteProfile(BaseModel):
+    """Top-level site configuration loaded from YAML."""
+
+    discovery: DiscoverySettings = Field(default_factory=DiscoverySettings)
+
+
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def load_site_profile(config_path: Path | None = None) -> SiteProfile:
+    """Load default_site.yaml and merge an optional user site override YAML."""
+    data: dict[str, Any] = {}
+    if DEFAULT_SITE_CONFIG_PATH.exists():
+        data = yaml.safe_load(DEFAULT_SITE_CONFIG_PATH.read_text(encoding="utf-8")) or {}
+    if config_path is not None:
+        override = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+        data = _deep_merge(data, override)
+    return SiteProfile.model_validate(data)
+
+
+class OrchestratorConfig(BaseModel):
+    """Runtime settings for the Orchestration Agent API client."""
+
+    base_url: str = Field(
+        default_factory=lambda: os.environ.get("ORCH_API_URL", "http://34.200.125.158:8050").rstrip("/")
+    )
+    api_key: str | None = Field(default_factory=lambda: os.environ.get("ORCH_API_KEY") or None)
+    timeout_seconds: float = 250.0
+    health_timeout_seconds: float = 15.0
+    concurrency: int = 2
+    consecutive_error_pause_threshold: int = 5
+    backoff_seconds: tuple[float, ...] = (10.0, 30.0, 60.0)
+    compress_html: bool = False
+
+
+def _env_bool(key: str, default: bool) -> bool:
+    raw = os.environ.get(key)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+class LLMConfig(BaseModel):
+    """OpenAI API settings for Layer 2 per-domain rule synthesis (loaded from .env)."""
+
+    api_key: str | None = None
+    model: str = "gpt-5.6-luna"
+    reasoning_effort: str = "medium"
+    base_url: str = "https://api.openai.com/v1"
+    auto_synthesize: bool = True
+    timeout_seconds: float = 90.0
+
+    def model_post_init(self, __context: Any) -> None:
+        load_local_env()
+        if self.api_key is None:
+            raw_key = (os.environ.get("OPENAI_API_KEY") or "").strip()
+            self.api_key = raw_key or None
+        else:
+            self.api_key = self.api_key.strip() or None
+        if self.model == "gpt-5.6-luna":
+            env_model = (os.environ.get("OPENAI_MODEL") or "").strip()
+            if env_model:
+                self.model = env_model
+        if self.reasoning_effort == "medium":
+            env_eff = (os.environ.get("OPENAI_REASONING_EFFORT") or "").strip()
+            if env_eff:
+                self.reasoning_effort = env_eff
+        if self.base_url == "https://api.openai.com/v1":
+            env_base = (os.environ.get("OPENAI_BASE_URL") or "").strip()
+            if env_base:
+                self.base_url = env_base.rstrip("/")
+        else:
+            self.base_url = self.base_url.rstrip("/")
+        if "auto_synthesize" not in self.model_fields_set:
+            self.auto_synthesize = _env_bool("LLM_AUTO_SYNTHESIZE", True)
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.api_key)
+
+
+class RunContext:
+    """Manages the directory layout and artifact paths for a single run_id."""
+
+    def __init__(self, run_id: str | None = None, runs_root: Path | None = None) -> None:
+        self.run_id = sanitize_run_id(run_id)
+        root = runs_root if runs_root is not None else Path.cwd() / "runs"
+        self.run_dir = root / self.run_id
+        self.raw_html_dir = self.run_dir / "raw_html"
+
+    def ensure_dirs(self) -> None:
+        """Create run and raw_html directories if they do not exist."""
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        self.raw_html_dir.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def pdp_urls_path(self) -> Path:
+        return self.run_dir / "pdp_urls.txt"
+
+    @property
+    def sampled_meta_path(self) -> Path:
+        return self.run_dir / "sampled_products_meta.jsonl"
+
+    @property
+    def listing_filters_path(self) -> Path:
+        return self.run_dir / "listing_filters.json"
+
+    @property
+    def rejected_urls_path(self) -> Path:
+        return self.run_dir / "rejected_urls.jsonl"
+
+    @property
+    def fetch_manifest_path(self) -> Path:
+        return self.run_dir / "fetch_manifest.jsonl"
+
+    @property
+    def failed_urls_path(self) -> Path:
+        return self.run_dir / "failed_urls.txt"
+
+    @property
+    def extracted_jsonl_path(self) -> Path:
+        return self.run_dir / "extracted_products.jsonl"
+
+    @property
+    def extracted_csv_path(self) -> Path:
+        return self.run_dir / "extracted_products.csv"
+
+    @property
+    def extraction_qa_path(self) -> Path:
+        return self.run_dir / "extraction_qa_report.json"
+
+    @property
+    def run_summary_path(self) -> Path:
+        return self.run_dir / "run_summary.json"

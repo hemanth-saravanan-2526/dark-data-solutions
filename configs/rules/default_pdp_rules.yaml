@@ -1,0 +1,163 @@
+# Universal PDP HTML extraction rules derived from sample_data/ across 5 retailers
+# (Zalando, Macy's, Nordstrom, Simons, John Lewis).
+
+version: "1.1"
+
+fields:
+  product_name:
+    required: true
+    sources:
+      - { type: json_ld, path: "Product.name" }
+      - { type: meta, name: "og:title" }
+      - { type: css, selector: "h1" }
+    transforms: [strip, normalize_whitespace]
+
+  brand:
+    required: false
+    sources:
+      - { type: json_ld, path: "Product.brand.name" }
+      - { type: json_ld, path: "Product.brand" }
+      - { type: meta, name: "product:brand" }
+      - { type: spec_table, keys: ["Brand", "Manufacturer", "Designer"] }
+      - { type: css, selector: "[itemprop='brand'], .product-brand, .brand-name" }
+    transforms: [strip, normalize_whitespace]
+
+  sku:
+    required: false
+    sources:
+      - { type: json_ld, path: "Product.productGroupID" }
+      - { type: json_ld, path: "Product.sku" }
+      - { type: json_ld, path: "Product.mpn" }
+      - { type: meta, name: "product:retailer_item_id" }
+      - { type: spec_table, keys: ["Web ID", "SKU", "Article number", "Product code", "Item #"] }
+    transforms: [strip, normalize_whitespace]
+
+  retailer_product_type:
+    required: false
+    sources:
+      - { type: json_ld, path: "Product.category" }
+      - { type: spec_table, keys: ["Product type", "Category", "Type", "Zalando type", "Simons category"] }
+      - { type: css, selector: "nav[aria-label*='breadcrumb' i] li:last-child a, .breadcrumb li:last-child a, .breadcrumb li:nth-last-child(2)" }
+    transforms: [strip, normalize_whitespace]
+
+  url_slug:
+    required: false
+    sources:
+      - { type: pre_extracted, attr: "url_slug" }
+
+  price:
+    required: true
+    sources:
+      - { type: json_ld, path: "Product.offers.price" }
+      - { type: json_ld, path: "Product.offers.0.price" }
+      - { type: meta, name: "product:price:amount" }
+      - { type: meta, name: "og:price:amount" }
+      - { type: css, selector: "[itemprop='price']", attr: "content" }
+      - { type: css, selector: "[itemprop='price'], [data-testid*='price' i], .product-price, .price-item--regular, .price" }
+    transforms: [parse_float]
+
+  original_price:
+    required: false
+    sources:
+      - { type: css, selector: ".was-price, .compare-at-price, [data-testid*='original-price' i], .listPrice, [class*='list-price' i], [class*='listPrice' i], .price.strike, del .price, s .price" }
+    transforms: [parse_float]
+
+  currency:
+    required: false
+    sources:
+      - { type: json_ld, path: "Product.offers.priceCurrency" }
+      - { type: json_ld, path: "Product.offers.0.priceCurrency" }
+      - { type: meta, name: "product:price:currency" }
+      - { type: meta, name: "og:price:currency" }
+      - { type: css, selector: "[itemprop='priceCurrency']", attr: "content" }
+      - { type: css, selector: "[itemprop='price'], [data-testid*='price' i], .product-price, .price" }
+    transforms: [parse_currency]
+
+  rating:
+    required: false
+    sources:
+      - { type: pre_extracted, attr: "rating" }
+
+  review_count:
+    required: false
+    sources:
+      - { type: pre_extracted, attr: "review_count" }
+
+  colour:
+    required: false
+    sources:
+      - { type: json_ld, path: "Product.color" }
+      - { type: spec_table, keys: ["Colour", "Color"] }
+      - { type: pre_extracted, attr: "selected_colour" }
+      - { type: css, selector: "[data-testid='color-name'], .selected-color, .swatch-selected" }
+    transforms: [strip, normalize_whitespace]
+
+  available_colours:
+    required: false
+    sources:
+      - { type: pre_extracted, attr: "available_colours" }
+
+  sizes:
+    required: false
+    sources:
+      - { type: pre_extracted, attr: "sizes" }
+
+  primary_image_url:
+    required: false
+    sources:
+      - { type: json_ld, path: "Product.image.0" }
+      - { type: json_ld, path: "Product.image" }
+      - { type: meta, name: "og:image" }
+      - { type: css, selector: "img.product-image, .product__media img, [data-testid='product-image'] img", attr: "src" }
+    transforms: [absolute_url]
+
+  gallery_images:
+    required: false
+    sources:
+      - { type: pre_extracted, attr: "gallery_images" }
+
+  material_composition:
+    required: false
+    sources:
+      - { type: spec_table, key_contains: ["outer fabric", "material", "fabric", "composition", "filling", "lining", "shell"], join_all: true }
+      - { type: evidence_regex, patterns: ["\\b\\d{1,3}%\\s*[A-Za-z]+"] }
+    transforms: [strip, normalize_whitespace]
+
+  care_instructions:
+    required: false
+    sources:
+      - { type: spec_table, key_contains: ["care", "wash"], join_all: true }
+      - { type: evidence_regex, patterns: ["\\b(?:dry clean|machine wash|hand wash|wipe clean|do not tumble dry)\\b"] }
+    transforms: [strip, normalize_whitespace]
+
+  fit_info:
+    required: false
+    sources:
+      - { type: spec_table, key_contains: ["fit", "shape", "silhouette"], join_all: true }
+      - { type: pre_extracted, attr: "fit_and_sizing_notes" }
+
+  closure_type:
+    required: false
+    sources:
+      - { type: spec_table, key_contains: ["fastening", "closure", "zip"], join_all: true }
+      - { type: evidence_regex, patterns: ["\\b(?:zipper|zip fastening|zip|button|snap|magnetic|drawstring|clasp)\\b"] }
+    transforms: [strip, normalize_whitespace]
+
+  measurements:
+    required: false
+    sources:
+      - { type: pre_extracted, attr: "measurements" }
+
+  description:
+    required: false
+    sources:
+      - { type: json_ld, path: "Product.description" }
+      - { type: meta, name: "description" }
+      - { type: css, selector: "[itemprop='description'], .product-description, #product-description" }
+    transforms: [strip, normalize_whitespace]
+
+  specifications:
+    required: false
+    sources:
+      - { type: spec_table }
+    transforms: [clean_dict]

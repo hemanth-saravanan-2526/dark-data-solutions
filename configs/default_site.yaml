@@ -1,0 +1,92 @@
+# Default site profile for Phase 1 discovery and PDP classification.
+# Override any field via --site-config path/to/site.yaml.
+
+discovery:
+  sample_size: 25
+  best_seller_ratio: 0.20
+  best_seller_count: 10
+  long_tail_count: 15
+  max_pages: 50
+  page_jump_threshold: 100
+  collapse_variants: true
+  allow_cross_locale: false
+  shopify_json_fallback: true
+
+  sort_query_keys:
+    - sort
+    - sort_by
+    - sortBy
+    - order
+    - orderby
+    - dir
+    - sortOrder
+    - s
+    - Ns
+
+  tracking_query_params:
+    - utm_source
+    - utm_medium
+    - utm_campaign
+    - utm_term
+    - utm_content
+    - fbclid
+    - gclid
+    - srsltid
+    - ref
+    - pos
+    - _pos
+    - _sid
+    - _ss
+    - pr_prod_strat
+    - pr_rec_id
+    - pr_rec_pid
+    - pr_ref_pid
+    - pr_seq
+
+  variant_query_params:
+    - variant
+    - sku
+    - color
+    - colour
+    - colorId
+    - colourId
+    - size
+
+  positive_pdp_patterns:
+    - "/products/[^/?#]+"
+    - "/product/[^/?#]+"
+    - "/p/[^/?#]+"
+    - "/dp/[A-Za-z0-9]{6,}"
+    - "/item/[^/?#]+"
+    - "/pd/[^/?#]+"
+    - "/shop/product/[^/?#]+"
+    - "-[a-z0-9]{6,}-[a-z0-9]{2,}\\.html$"
+    - "--\\d+-\\d+/?$"
+
+  negative_path_patterns:
+    - "^/$"
+    - "/cart"
+    - "/checkout"
+    - "/account"
+    - "/login"
+    - "/register"
+    - "/wishlist"
+    - "/search"
+    - "/blog"
+    - "/blogs"
+    - "/pages/"
+    - "/policies/"
+    - "/about"
+    - "/contact"
+    - "/faq"
+    - "/help"
+    - "/collections/?$"
+    - "/collections/[^/]+/?$"
+    - "/category/?$"
+    - "/categories/?$"
+
+  ad_indicators:
+    - "sponsored"
+    - "promoted"
+    - "advertisement"
+    - "featured ad"

@@ -1,0 +1,7 @@
+{
+  "https://shop.example.com/collections/jackets": "listing_unsorted.html",
+  "https://shop.example.com/collections/jackets?sort_by=best-selling": "listing_sorted_p1.html",
+  "https://shop.example.com/collections/jackets?sort_by=best-selling&page=2": "listing_sorted_p2.html",
+  "https://shop.example.com/collections/jackets?sort_by=best-selling&page=3": "listing_sorted_p3.html",
+  "https://shop.example.com/products/jacket-1": "pdp_default.html"
+}

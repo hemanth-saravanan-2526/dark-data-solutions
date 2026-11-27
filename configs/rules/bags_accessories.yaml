@@ -1,0 +1,35 @@
+# Bags & Accessories rule pack derived from sample_data/:
+# - John Lewis Handbags (Bag type, Dimensions / Size band, Laptop fit, Strap drop)
+
+extends: default_pdp_rules.yaml
+version: "1.0"
+
+fields:
+  bag_type:
+    required: false
+    sources:
+      - { type: spec_table, key_contains: ["bag type", "handbag", "style", "product type"], join_all: true }
+      - { type: json_ld, path: "Product.category" }
+      - { type: evidence_regex, patterns: ["\\b(?:tote|shopper|crossbody|cross-body|shoulder bag|satchel|clutch|backpack|hobo|bucket bag)\\b"] }
+    transforms: [strip, normalize_whitespace]
+
+  dimensions_evidence:
+    required: false
+    sources:
+      - { type: spec_table, key_contains: ["dimension", "height", "width", "depth", "size"], join_all: true }
+      - { type: evidence_regex, patterns: ["H\\s*\\d+(?:\\.\\d+)?\\s*x\\s*W\\s*\\d+|\\b(?:height|width|depth|dimensions?)\\b"] }
+    transforms: [strip, normalize_whitespace]
+
+  laptop_fit_evidence:
+    required: false
+    sources:
+      - { type: spec_table, key_contains: ["laptop", "tablet", "device", "compartment"], join_all: true }
+      - { type: evidence_regex, patterns: ["\\b(?:\\d{2}[\\s-]*(?:inch|\")?\\s*laptop|laptop\\s*(?:sleeve|compartment|pocket)|fits\\s*(?:up to\\s*)?(?:a\\s*)?\\d{2})\\b"] }
+    transforms: [strip, normalize_whitespace]
+
+  strap_drop_evidence:
+    required: false
+    sources:
+      - { type: spec_table, key_contains: ["strap", "handle", "drop"], join_all: true }
+      - { type: evidence_regex, patterns: ["\\b(?:strap\\s*drop|handle\\s*drop|shoulder\\s*strap|crossbody\\s*strap|adjustable\\s*strap)\\b"] }
+    transforms: [strip, normalize_whitespace]

@@ -1,0 +1,612 @@
+"""Layer 2 LLM Rule Synthesizer: generates cached per-domain YAML extraction rules."""
+
+from __future__ import annotations
+
+import gzip
+import json
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+import requests
+import yaml
+from bs4 import BeautifulSoup, Comment
+from pydantic import BaseModel, Field
+
+from darkdata_scraper.config import (
+    DEFAULT_RULES_PATH,
+    SITE_RULES_DIR,
+    LLMConfig,
+    RunContext,
+    domain_key_from_url,
+    site_rules_path_for_url,
+)
+from darkdata_scraper.extraction.pre_extractors import parse_html_page
+from darkdata_scraper.extraction.rule_engine import (
+    apply_site_kv_rules,
+    evaluate_rules,
+    load_rules,
+)
+from darkdata_scraper.extraction.transforms import _TRANSFORMS
+from darkdata_scraper.models import ExtractionQAReport
+
+CORE_AUDIT_FIELDS: tuple[str, ...] = (
+    "product_name",
+    "price",
+    "colour",
+    "sizes",
+    "material_composition",
+    "care_instructions",
+    "specifications",
+    "description",
+)
+
+_ALLOWED_SOURCE_TYPES = frozenset(
+    {
+        "json_ld",
+        "meta",
+        "css",
+        "css_all",
+        "css_kv",
+        "xpath",
+        "spec_table",
+        "evidence_regex",
+        "pre_extracted",
+        "regex",
+        "script_json",
+    }
+)
+_KEEP_ATTRS = frozenset(
+    {
+        "id",
+        "class",
+        "role",
+        "itemprop",
+        "name",
+        "property",
+        "content",
+        "title",
+        "aria-label",
+        "aria-controls",
+        "aria-checked",
+        "aria-pressed",
+        "alt",
+        "href",
+        "src",
+    }
+)
+_KEEP_DATA_ATTRS = frozenset(
+    {"data-testid", "data-test-id", "data-color", "data-colour", "data-price", "data-sku"}
+)
+
+
+class SynthesisResult(BaseModel):
+    """Result returned by per-domain LLM rule synthesis."""
+
+    status: str
+    domain: str
+    site_rules_path: str | None = None
+    model: str
+    target_fields: list[str] = Field(default_factory=list)
+    before_filled: int = 0
+    after_filled: int = 0
+    notes: str | None = None
+    error: str | None = None
+
+
+def detect_extraction_gaps(
+    qa_report: ExtractionQAReport,
+    threshold_pct: float = 50.0,
+) -> list[str]:
+    """Return ordered list of missing required fields and low-fill core fields."""
+    gaps: list[str] = []
+    for missing_list in qa_report.missing_required_by_url.values():
+        for fname in missing_list:
+            if fname not in gaps:
+                gaps.append(fname)
+    for fname in CORE_AUDIT_FIELDS:
+        rate = qa_report.field_fill_rates_pct.get(fname)
+        if rate is not None and rate < threshold_pct and fname not in gaps:
+            gaps.append(fname)
+    return gaps
+
+
+def should_synthesize(qa_report: ExtractionQAReport, threshold_pct: float = 50.0) -> bool:
+    """Decide whether a run has enough deterministic extraction gaps to invoke LLM rule synthesis."""
+    if qa_report.total_pages == 0:
+        return False
+    if qa_report.pages_with_missing_required > 0:
+        return True
+    specs_rate = qa_report.field_fill_rates_pct.get("specifications")
+    if specs_rate is not None and specs_rate < threshold_pct:
+        return True
+    low_core = sum(
+        1
+        for f in CORE_AUDIT_FIELDS
+        if qa_report.field_fill_rates_pct.get(f, 100.0) < threshold_pct
+    )
+    return low_core >= 2
+
+
+def prune_html_for_llm(html_content: str, max_dom_chars: int = 28000) -> dict[str, Any]:
+    """Compress a raw PDP HTML snapshot into compact DOM + structured script summaries."""
+    soup = BeautifulSoup(html_content, "lxml")
+
+    json_ld_snippets: list[str] = []
+    for sc in soup.find_all("script", type=re.compile(r"ld\+json", re.I)):
+        txt = re.sub(r"\s+", " ", (sc.string or sc.get_text() or "")).strip()
+        if txt:
+            json_ld_snippets.append(txt[:2000])
+
+    data_scripts: list[dict[str, str]] = []
+    for sc in soup.find_all("script"):
+        if sc.get("type") and "ld+json" in str(sc.get("type")).lower():
+            continue
+        raw = (sc.string or sc.get_text() or "").strip()
+        if not raw or len(raw) < 20:
+            continue
+        sid = str(sc.get("id") or "")
+        low = raw[:1500].lower()
+        if sid or any(tok in low for tok in ('"sku"', '"price"', '"offers"', '"sizes"', '"color"')):
+            data_scripts.append(
+                {
+                    "id": sid,
+                    "snippet": re.sub(r"\s+", " ", raw)[:3000],
+                }
+            )
+        if len(data_scripts) >= 3:
+            break
+
+    # Strip non-content noise before serializing DOM structure
+    for tag in soup.find_all(["script", "style", "svg", "noscript", "iframe", "header", "nav", "footer"]):
+        tag.decompose()
+    for comment in soup.find_all(string=lambda t: isinstance(t, Comment)):
+        comment.extract()
+
+    for tag in soup.find_all(True):
+        attrs = dict(tag.attrs)
+        cleaned_attrs: dict[str, Any] = {}
+        for k, v in attrs.items():
+            kl = k.lower()
+            if kl in _KEEP_ATTRS or kl in _KEEP_DATA_ATTRS:
+                cleaned_attrs[k] = v
+        tag.attrs = cleaned_attrs
+
+    body = soup.body or soup
+    dom_str = re.sub(r"\s+", " ", str(body)).strip()
+    if len(dom_str) > max_dom_chars:
+        dom_str = dom_str[:max_dom_chars] + " ...[TRUNCATED]"
+
+    return {
+        "json_ld_snippets": "\n".join(json_ld_snippets)[:4000],
+        "data_scripts": data_scripts,
+        "dom_html": dom_str,
+    }
+
+
+def _strip_json_fences(raw_text: str) -> str:
+    txt = raw_text.strip()
+    if txt.startswith("```"):
+        txt = re.sub(r"^```(?:json|yaml)?\s*", "", txt, flags=re.I)
+        txt = re.sub(r"\s*```$", "", txt)
+    return txt.strip()
+
+
+def validate_and_sanitize_override(
+    raw_payload: dict[str, Any],
+    sample_soups: list[BeautifulSoup],
+) -> dict[str, Any]:
+    """Filter synthesized rule payload to safe source types and syntactically valid selectors/regexes."""
+    clean_kv_rules: list[dict[str, str]] = []
+    for item in raw_payload.get("spec_kv_rules") or []:
+        if not isinstance(item, dict):
+            continue
+        cont = str(item.get("container") or "").strip()
+        k_sel = str(item.get("key_selector") or "").strip()
+        v_sel = str(item.get("value_selector") or "").strip()
+        if not (cont and k_sel and v_sel):
+            continue
+        try:
+            if sample_soups:
+                sample_soups[0].select(cont)
+                sample_soups[0].select(k_sel)
+                sample_soups[0].select(v_sel)
+        except Exception:
+            continue
+        clean_kv_rules.append(
+            {"container": cont, "key_selector": k_sel, "value_selector": v_sel}
+        )
+
+    clean_fields: dict[str, Any] = {}
+    raw_fields = raw_payload.get("fields") or {}
+    if isinstance(raw_fields, dict):
+        for fname, fspec in raw_fields.items():
+            if not isinstance(fspec, dict) or not fname.strip():
+                continue
+            valid_sources: list[dict[str, Any]] = []
+            for src in fspec.get("sources") or []:
+                if not isinstance(src, dict):
+                    continue
+                stype = str(src.get("type") or "").strip()
+                if stype not in _ALLOWED_SOURCE_TYPES:
+                    continue
+                if stype in {"css", "css_all"}:
+                    sel = str(src.get("selector") or "").strip()
+                    if not sel:
+                        continue
+                    try:
+                        if sample_soups:
+                            sample_soups[0].select(sel)
+                    except Exception:
+                        continue
+                if stype == "css_kv":
+                    try:
+                        if sample_soups:
+                            sample_soups[0].select(str(src.get("container") or ""))
+                            sample_soups[0].select(str(src.get("key_selector") or ""))
+                            sample_soups[0].select(str(src.get("value_selector") or ""))
+                    except Exception:
+                        continue
+                if stype in {"regex", "evidence_regex", "script_json"}:
+                    pats = list(src.get("patterns") or [])
+                    if src.get("pattern"):
+                        pats.append(src["pattern"])
+                    if src.get("regex"):
+                        pats.append(src["regex"])
+                    bad_re = False
+                    for p in pats:
+                        try:
+                            re.compile(str(p))
+                        except re.error:
+                            bad_re = True
+                            break
+                    if bad_re:
+                        continue
+                valid_sources.append(dict(src))
+
+            if not valid_sources:
+                continue
+
+            entry: dict[str, Any] = {"sources": valid_sources}
+            raw_transforms = fspec.get("transforms")
+            if isinstance(raw_transforms, list):
+                safe_t = [
+                    str(t)
+                    for t in raw_transforms
+                    if str(t) in _TRANSFORMS or str(t).startswith("regex:")
+                ]
+                if safe_t:
+                    entry["transforms"] = safe_t
+            if "required" in fspec:
+                entry["required"] = bool(fspec["required"])
+            clean_fields[fname.strip()] = entry
+
+    return {
+        "spec_kv_rules": clean_kv_rules,
+        "fields": clean_fields,
+        "notes": str(raw_payload.get("notes") or "").strip(),
+    }
+
+
+_SYSTEM_PROMPT = """You are a senior web-scraping rule engineer generating declarative extraction overrides for e-commerce Product Detail Pages (PDPs).
+Return ONLY a valid JSON object (no markdown prose) with this schema:
+{
+  "notes": "short 1-line summary of the DOM/script pattern discovered",
+  "spec_kv_rules": [
+    {"container": "CSS selector for each spec row", "key_selector": "CSS relative to container", "value_selector": "CSS relative to container"}
+  ],
+  "fields": {
+    "<field_name>": {
+      "sources": [ ...ordered fallback source dicts... ],
+      "transforms": ["optional transform names: strip, normalize_whitespace, parse_float, parse_currency, absolute_url, clean_dict, dedupe_list"]
+    }
+  }
+}
+
+Allowed source types ONLY (never emit "custom"):
+- {"type": "css", "selector": "...", "attr": "optional attribute name"}
+- {"type": "css_all", "selector": "...", "attr": "optional attribute name"} -> list of non-empty texts/attrs
+- {"type": "css_kv", "container": "...", "key_selector": "...", "value_selector": "..."} -> dict of key:value specs
+- {"type": "script_json", "script_id": "optional id", "regex": "optional regex with capture group 1", "path": "dot.path.to.value"}
+- {"type": "json_ld", "path": "Product.brand.name"}
+- {"type": "meta", "name": "og:title"}
+- {"type": "xpath", "expr": "..."}
+- {"type": "regex", "pattern": "..."}
+- {"type": "spec_table", "key_contains": ["material", "fabric"], "join_all": true}
+- {"type": "evidence_regex", "patterns": ["..."]}
+
+Focus strictly on fixing the requested low-fill/missing target fields using selectors or inline JSON present in the sample HTML. Prefer clean semantic selectors over fragile hashed CSS classes."""
+
+
+class OpenAIRuleSynthesizer:
+    """OpenAI Chat Completions client generating site-specific YAML rule overrides."""
+
+    def __init__(self, config: LLMConfig | None = None) -> None:
+        self.config = config or LLMConfig()
+
+    def synthesize(
+        self,
+        *,
+        domain: str,
+        target_fields: list[str],
+        sample_url: str,
+        pruned_sample: dict[str, Any],
+        current_extracted: dict[str, Any],
+    ) -> dict[str, Any]:
+        if not self.config.configured:
+            raise RuntimeError("OPENAI_API_KEY is not configured in environment or .env")
+
+        user_prompt = json.dumps(
+            {
+                "domain": domain,
+                "sample_url": sample_url,
+                "target_fields_to_fix": target_fields,
+                "currently_extracted_fields": current_extracted,
+                "json_ld_snippets": pruned_sample.get("json_ld_snippets", ""),
+                "data_scripts": pruned_sample.get("data_scripts", []),
+                "pruned_dom_html": pruned_sample.get("dom_html", ""),
+            },
+            ensure_ascii=False,
+        )
+
+        endpoint = f"{self.config.base_url}/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {self.config.api_key}",
+            "Content-Type": "application/json",
+        }
+        payload: dict[str, Any] = {
+            "model": self.config.model,
+            "reasoning_effort": self.config.reasoning_effort,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": _SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+
+        resp = requests.post(
+            endpoint,
+            headers=headers,
+            json=payload,
+            timeout=self.config.timeout_seconds,
+        )
+        # Some OpenAI-compatible gateways reject reasoning_effort; retry cleanly without it on 400
+        if resp.status_code == 400 and "reasoning_effort" in resp.text:
+            payload.pop("reasoning_effort", None)
+            resp = requests.post(
+                endpoint,
+                headers=headers,
+                json=payload,
+                timeout=self.config.timeout_seconds,
+            )
+
+        if resp.status_code >= 400:
+            raise RuntimeError(
+                f"OpenAI API error {resp.status_code} ({self.config.model}): {resp.text[:300]}"
+            )
+
+        data = resp.json()
+        choices = data.get("choices") or []
+        if not choices:
+            raise RuntimeError("OpenAI response contained no choices")
+        content = ((choices[0].get("message") or {}).get("content")) or ""
+        cleaned = _strip_json_fences(content)
+        try:
+            parsed = json.loads(cleaned)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"Model returned invalid JSON rule payload: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise RuntimeError("Model rule payload must be a JSON object")
+        return parsed
+
+
+def _read_html_snapshot(path: Path) -> str:
+    if path.suffix == ".gz":
+        with gzip.open(path, "rt", encoding="utf-8", errors="replace") as gz:
+            return gz.read()
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def _count_filled_targets(
+    pages: list[Any],
+    rules: dict[str, Any],
+    targets: list[str],
+) -> int:
+    total = 0
+    for page in pages:
+        apply_site_kv_rules(page, rules)
+        fields, _ = evaluate_rules(page, rules)
+        for fname in targets:
+            val = page.specifications if fname == "specifications" else fields.get(fname)
+            if val is not None and val != "" and val != {} and val != []:
+                total += 1
+    return total
+
+
+def synthesize_site_rules_for_run(
+    run_ctx: RunContext,
+    *,
+    base_rules_path: Path | None = None,
+    site_rules_dir: Path | None = None,
+    llm_config: LLMConfig | None = None,
+    force: bool = False,
+    on_event: Callable[[str], None] | None = None,
+) -> SynthesisResult:
+    """
+    Synthesize and benchmark a cached per-domain YAML override from locally cached HTML snapshots.
+    """
+    def _emit(msg: str) -> None:
+        if on_event is not None:
+            on_event(msg)
+
+    cfg = llm_config or LLMConfig()
+    if not run_ctx.fetch_manifest_path.exists():
+        raise FileNotFoundError(f"Fetch manifest not found: {run_ctx.fetch_manifest_path}")
+
+    samples: list[tuple[str, Path]] = []
+    for line in run_ctx.fetch_manifest_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if rec.get("ok") and rec.get("html_path") and rec.get("url"):
+            html_file = run_ctx.run_dir / rec["html_path"]
+            if html_file.exists():
+                samples.append((rec["url"], html_file))
+
+    if not samples:
+        return SynthesisResult(
+            status="no_samples",
+            domain="unknown-site",
+            model=cfg.model,
+            error="No cached HTML files found in fetch_manifest.jsonl",
+        )
+
+    first_url = samples[0][0]
+    domain = domain_key_from_url(first_url)
+    target_path = site_rules_path_for_url(first_url, site_rules_dir=site_rules_dir)
+
+    if target_path.exists() and not force:
+        return SynthesisResult(
+            status="skipped_existing",
+            domain=domain,
+            site_rules_path=str(target_path),
+            model=cfg.model,
+            notes=f"Reusing existing cached site rules: {target_path.name}",
+        )
+
+    if not cfg.configured:
+        return SynthesisResult(
+            status="skipped_no_api_key",
+            domain=domain,
+            site_rules_path=str(target_path),
+            model=cfg.model,
+            notes="OPENAI_API_KEY not configured in .env; skipping LLM rule synthesis.",
+        )
+
+    base_rules = load_rules(base_rules_path or DEFAULT_RULES_PATH)
+    benchmark_samples = samples[:3]
+    bench_pages = [
+        parse_html_page(u, _read_html_snapshot(p))
+        for u, p in benchmark_samples
+    ]
+
+    qa_existing: ExtractionQAReport | None = None
+    if run_ctx.extraction_qa_path.exists():
+        try:
+            qa_existing = ExtractionQAReport.model_validate_json(
+                run_ctx.extraction_qa_path.read_text(encoding="utf-8")
+            )
+        except Exception:
+            qa_existing = None
+
+    target_fields = detect_extraction_gaps(qa_existing) if qa_existing else list(CORE_AUDIT_FIELDS)
+    if not target_fields:
+        target_fields = list(CORE_AUDIT_FIELDS)
+
+    before_filled = _count_filled_targets(bench_pages, base_rules, target_fields)
+
+    # Pick sample page with fewest filled targets for prompt context
+    worst_idx = 0
+    worst_count = 10**9
+    worst_extracted: dict[str, Any] = {}
+    for idx, page in enumerate(bench_pages):
+        extracted, _ = evaluate_rules(page, base_rules)
+        cnt = sum(
+            1
+            for f in target_fields
+            if (page.specifications if f == "specifications" else extracted.get(f))
+            not in (None, "", {}, [])
+        )
+        if cnt < worst_count:
+            worst_count = cnt
+            worst_idx = idx
+            worst_extracted = {
+                f: (page.specifications if f == "specifications" else extracted.get(f))
+                for f in target_fields
+            }
+
+    worst_url, worst_path = benchmark_samples[worst_idx]
+    pruned = prune_html_for_llm(_read_html_snapshot(worst_path))
+    _emit(f"Calling {cfg.model} once for {domain} to synthesize rules for: {', '.join(target_fields)}")
+
+    synthesizer = OpenAIRuleSynthesizer(cfg)
+    raw_override = synthesizer.synthesize(
+        domain=domain,
+        target_fields=target_fields,
+        sample_url=worst_url,
+        pruned_sample=pruned,
+        current_extracted=worst_extracted,
+    )
+    sanitized = validate_and_sanitize_override(raw_override, [p.soup for p in bench_pages[:1]])
+
+    if not sanitized["fields"] and not sanitized["spec_kv_rules"]:
+        return SynthesisResult(
+            status="skipped_no_improvement",
+            domain=domain,
+            model=cfg.model,
+            target_fields=target_fields,
+            before_filled=before_filled,
+            after_filled=before_filled,
+            notes="Model did not produce any valid rules for this DOM.",
+        )
+
+    tmp_override_path = run_ctx.run_dir / "_candidate_site_rules.yaml"
+    candidate_doc = {
+        "domain": domain,
+        "generated_by_model": cfg.model,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "notes": sanitized.get("notes") or "",
+        "spec_kv_rules": sanitized["spec_kv_rules"],
+        "fields": sanitized["fields"],
+    }
+    tmp_override_path.write_text(
+        yaml.safe_dump(candidate_doc, sort_keys=False, allow_unicode=True),
+        encoding="utf-8",
+    )
+    try:
+        merged_rules = load_rules(base_rules_path or DEFAULT_RULES_PATH, site_override_path=tmp_override_path)
+        fresh_pages = [
+            parse_html_page(u, _read_html_snapshot(p))
+            for u, p in benchmark_samples
+        ]
+        after_filled = _count_filled_targets(fresh_pages, merged_rules, target_fields)
+    finally:
+        if tmp_override_path.exists():
+            tmp_override_path.unlink()
+
+    if after_filled <= before_filled and not force:
+        _emit(
+            f"Synthesized rules for {domain} did not improve benchmark fill ({before_filled} -> {after_filled}); discarding."
+        )
+        return SynthesisResult(
+            status="skipped_no_improvement",
+            domain=domain,
+            model=cfg.model,
+            target_fields=target_fields,
+            before_filled=before_filled,
+            after_filled=after_filled,
+            notes=sanitized.get("notes") or "No measurable improvement over deterministic rules.",
+        )
+
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    target_path.write_text(
+        yaml.safe_dump(candidate_doc, sort_keys=False, allow_unicode=True),
+        encoding="utf-8",
+    )
+    _emit(
+        f"Saved cached site rules to {target_path.name} (benchmark targets {before_filled} -> {after_filled})"
+    )
+    return SynthesisResult(
+        status="synthesized",
+        domain=domain,
+        site_rules_path=str(target_path),
+        model=cfg.model,
+        target_fields=target_fields,
+        before_filled=before_filled,
+        after_filled=after_filled,
+        notes=sanitized.get("notes") or "",
+    )

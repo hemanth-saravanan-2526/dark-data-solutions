@@ -1,0 +1,279 @@
+"""Unified Typer CLI for Phase 1: discover, fetch, extract, and run."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal, Optional
+import webbrowser
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from darkdata_scraper.config import (
+    LLMConfig,
+    OrchestratorConfig,
+    RunContext,
+    load_site_profile,
+)
+from darkdata_scraper.discovery.link_extractor import discover_pdp_links
+from darkdata_scraper.discovery.page_fetcher import (
+    DirectHttpFetcher,
+    ListingPageFetcher,
+    MockFixtureFetcher,
+    OrchestratorListingFetcher,
+)
+from darkdata_scraper.extraction.content_extractor import extract_run_contents
+from darkdata_scraper.extraction.rule_synthesizer import synthesize_site_rules_for_run
+from darkdata_scraper.models import RunSummary
+from darkdata_scraper.orchestrator.batch_runner import load_urls_from_txt, run_batch_fetch
+from darkdata_scraper.orchestrator.client import OrchestratorClient
+from darkdata_scraper.orchestrator.mock_client import MockOrchestratorClient
+
+app = typer.Typer(help="Dark Data Solutions Phase 1 Scraping & Extraction CLI")
+console = Console()
+
+
+def _build_listing_fetcher(
+    mode: Literal["live", "mock", "direct"],
+    run_id: str,
+    orch_cfg: OrchestratorConfig,
+    fixtures_dir: Path | None,
+) -> ListingPageFetcher:
+    if mode == "mock":
+        if fixtures_dir is None:
+            raise typer.BadParameter("--fixtures-dir is required when --mode mock")
+        return MockFixtureFetcher(fixtures_dir)
+    if mode == "direct":
+        return DirectHttpFetcher()
+    return OrchestratorListingFetcher(OrchestratorClient(orch_cfg), run_id=run_id)
+
+
+def _build_fetch_client(
+    mode: Literal["live", "mock"],
+    orch_cfg: OrchestratorConfig,
+    fixtures_dir: Path | None,
+):
+    if mode == "mock":
+        if fixtures_dir is None:
+            raise typer.BadParameter("--fixtures-dir is required when --mode mock")
+        return MockOrchestratorClient(fixtures_dir)
+    return OrchestratorClient(orch_cfg)
+
+
+@app.command()
+def discover(
+    url: str = typer.Argument(..., help="Target e-commerce listing or category URL"),
+    run_id: Optional[str] = typer.Option(None, "--run-id", help="Run ID ([A-Za-z0-9._-]+)"),
+    mode: Literal["live", "mock", "direct"] = typer.Option(
+        "live", "--mode", help="Listing fetch mode: live (Orchestrator), direct (HTTP), or mock"
+    ),
+    site_config: Optional[Path] = typer.Option(None, "--site-config", help="Override site YAML"),
+    fixtures_dir: Optional[Path] = typer.Option(None, "--fixtures-dir", help="Mock fixtures dir"),
+    max_pages: Optional[int] = typer.Option(None, "--max-pages", help="Override max pages cap"),
+    expected_text: Optional[str] = typer.Option(
+        None, "--expected-text", help="Optional text required on listing pages"
+    ),
+) -> None:
+    """Stage 1: Resolve sort, capture Page-1 filters, and sample ~25 PDP URLs."""
+    run_ctx = RunContext(run_id=run_id)
+    profile = load_site_profile(site_config)
+    if max_pages is not None:
+        profile.discovery.max_pages = max_pages
+
+    orch_cfg = OrchestratorConfig()
+    fetcher = _build_listing_fetcher(mode, run_ctx.run_id, orch_cfg, fixtures_dir)
+    result = discover_pdp_links(url, run_ctx, fetcher, profile, expected_text=expected_text)
+
+    table = Table(title=f"Stage 1 Discovery ({run_ctx.run_id})")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", style="bold")
+    table.add_row("Resolved URL", result.sort_resolution.resolved_url)
+    table.add_row("Sort Source", result.sort_resolution.sort_source)
+    table.add_row("Traversal Mode", result.traversal_mode)
+    table.add_row("Total Catalog Products", str(result.total_products_detected))
+    table.add_row("Sampled PDP URLs", str(result.sampled_count))
+    table.add_row("Page-1 Filter Facets", str(result.filter_facets_count))
+    table.add_row("Rejected Links", str(result.rejected_count))
+    table.add_row("Output File", str(run_ctx.pdp_urls_path))
+    console.print(table)
+
+
+@app.command()
+def fetch(
+    urls: Path = typer.Option(..., "--urls", help="Path to pdp_urls.txt"),
+    run_id: Optional[str] = typer.Option(None, "--run-id", help="Run ID ([A-Za-z0-9._-]+)"),
+    mode: Literal["live", "mock"] = typer.Option("live", "--mode", help="live or mock"),
+    concurrency: int = typer.Option(2, "--concurrency", min=1, max=8),
+    resume: bool = typer.Option(False, "--resume", help="Skip already fetched URLs"),
+    limit: Optional[int] = typer.Option(None, "--limit", help="Limit number of URLs fetched"),
+    expected_text: Optional[str] = typer.Option(None, "--expected-text"),
+    fixtures_dir: Optional[Path] = typer.Option(None, "--fixtures-dir"),
+    compress_html: bool = typer.Option(False, "--compress-html", help="Save .html.gz snapshots"),
+) -> None:
+    """Stage 2: Fetch PDP HTMLs via the Orchestration Agent API and save locally."""
+    run_ctx = RunContext(run_id=run_id)
+    orch_cfg = OrchestratorConfig(concurrency=concurrency, compress_html=compress_html)
+    client = _build_fetch_client(mode, orch_cfg, fixtures_dir)
+    url_list = load_urls_from_txt(urls)
+
+    summary = run_batch_fetch(
+        url_list,
+        run_ctx,
+        client,
+        orch_cfg,
+        resume=resume,
+        limit=limit,
+        expected_text=expected_text,
+    )
+
+    table = Table(title=f"Stage 2 Batch Fetch ({run_ctx.run_id})")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Count", style="bold")
+    table.add_row("Total URLs", str(summary.total_urls))
+    table.add_row("Skipped (Resume)", str(summary.skipped_resume))
+    table.add_row("Succeeded", str(summary.succeeded))
+    table.add_row("Permanent Failed (404)", str(summary.permanent_failed))
+    table.add_row("Retryable Failed (DLQ)", str(summary.retryable_failed))
+    table.add_row("Truncated Warnings", str(summary.truncated_warnings))
+    console.print(table)
+
+
+@app.command()
+def extract(
+    run_dir: Path = typer.Option(..., "--run-dir", help="Run directory containing fetch_manifest.jsonl"),
+    rules: Optional[Path] = typer.Option(None, "--rules", help="Extraction rules YAML path"),
+    auto_synthesize: bool = typer.Option(
+        True, "--auto-synthesize/--no-auto-synthesize", help="Auto-synthesize site rules via LLM when gaps exist"
+    ),
+) -> None:
+    """Stage 3: Parse locally saved HTML snapshots offline using YAML rules."""
+    run_ctx = RunContext(run_id=run_dir.name, runs_root=run_dir.parent)
+    llm_cfg = LLMConfig()
+    qa = extract_run_contents(
+        run_ctx,
+        rules_path=rules,
+        auto_synthesize=auto_synthesize and llm_cfg.auto_synthesize,
+        llm_config=llm_cfg,
+    )
+
+    table = Table(title=f"Stage 3 Content Extraction ({run_ctx.run_id})")
+    table.add_column("Field", style="cyan")
+    table.add_column("Fill Rate %", style="bold")
+    for fname, rate in qa.field_fill_rates_pct.items():
+        table.add_row(fname, f"{rate:.1f}% ({qa.field_fill_counts.get(fname, 0)}/{qa.total_pages})")
+    console.print(table)
+    if qa.site_rules_used:
+        console.print(f"[green]Cached site override applied:[/green] {qa.site_rules_used}")
+
+
+@app.command("synthesize-rules")
+def synthesize_rules(
+    run_dir: Path = typer.Option(..., "--run-dir", help="Run directory containing cached HTML snapshots"),
+    rules: Optional[Path] = typer.Option(None, "--rules", help="Base extraction rules YAML path"),
+    force: bool = typer.Option(False, "--force", help="Overwrite existing cached site override if present"),
+) -> None:
+    """Layer 2: Use configured OpenAI model once on cached HTML to generate configs/rules/sites/<domain>.yaml."""
+    run_ctx = RunContext(run_id=run_dir.name, runs_root=run_dir.parent)
+    res = synthesize_site_rules_for_run(run_ctx, base_rules_path=rules, force=force)
+    table = Table(title=f"Layer 2 Rule Synthesis ({res.domain})")
+    table.add_column("Property", style="cyan")
+    table.add_column("Value", style="bold")
+    table.add_row("Status", res.status)
+    table.add_row("Model", res.model)
+    table.add_row("Benchmark Targets", f"{res.before_filled} -> {res.after_filled}")
+    table.add_row("Target Fields", ", ".join(res.target_fields) or "-")
+    table.add_row("Site Rule File", res.site_rules_path or "-")
+    table.add_row("Notes", res.notes or res.error or "-")
+    console.print(table)
+    if res.status == "synthesized":
+        extract_run_contents(run_ctx, rules_path=rules, auto_synthesize=False)
+        console.print("[green]Re-extracted run using newly synthesized site rules.[/green]")
+
+
+@app.command()
+def run(
+    url: str = typer.Argument(..., help="Target e-commerce listing or category URL"),
+    run_id: Optional[str] = typer.Option(None, "--run-id", help="Run ID ([A-Za-z0-9._-]+)"),
+    mode: Literal["live", "mock"] = typer.Option("live", "--mode", help="live or mock"),
+    concurrency: int = typer.Option(2, "--concurrency", min=1, max=8),
+    site_config: Optional[Path] = typer.Option(None, "--site-config"),
+    rules: Optional[Path] = typer.Option(None, "--rules"),
+    fixtures_dir: Optional[Path] = typer.Option(None, "--fixtures-dir"),
+    expected_text: Optional[str] = typer.Option(None, "--expected-text"),
+    resume: bool = typer.Option(False, "--resume"),
+    auto_synthesize: bool = typer.Option(
+        True, "--auto-synthesize/--no-auto-synthesize", help="Auto-synthesize site rules via LLM when gaps exist"
+    ),
+) -> None:
+    """Run Phase 1 end-to-end: discover (~25 PDPs) -> fetch (Orchestrator) -> extract (offline)."""
+    run_ctx = RunContext(run_id=run_id)
+    profile = load_site_profile(site_config)
+    orch_cfg = OrchestratorConfig(concurrency=concurrency)
+
+    listing_fetcher = _build_listing_fetcher(mode, run_ctx.run_id, orch_cfg, fixtures_dir)
+    discovery_res = discover_pdp_links(
+        url, run_ctx, listing_fetcher, profile, expected_text=expected_text
+    )
+    if discovery_res.sampled_count == 0:
+        console.print(
+            f"[bold red]Stage 1 failed:[/bold red] No organic PDP links were discovered on "
+            f"{discovery_res.sort_resolution.resolved_url} ({discovery_res.rejected_count} non-product links rejected)."
+        )
+        raise typer.Exit(code=1)
+
+    pdp_urls = load_urls_from_txt(run_ctx.pdp_urls_path)
+    fetch_client = _build_fetch_client(mode, orch_cfg, fixtures_dir)
+    fetch_summary = run_batch_fetch(
+        pdp_urls,
+        run_ctx,
+        fetch_client,
+        orch_cfg,
+        resume=resume,
+    )
+
+    llm_cfg = LLMConfig()
+    qa_report = extract_run_contents(
+        run_ctx,
+        rules_path=rules,
+        auto_synthesize=auto_synthesize and llm_cfg.auto_synthesize,
+        llm_config=llm_cfg,
+    )
+
+    summary = RunSummary(
+        run_id=run_ctx.run_id,
+        input_url=url,
+        resolved_sorted_url=discovery_res.sort_resolution.resolved_url,
+        sort_source=discovery_res.sort_resolution.sort_source,
+        mode=mode,
+        orchestrator_dashboard_url=f"{orch_cfg.base_url}/",
+        discovery=discovery_res,
+        fetch=fetch_summary,
+        extraction_qa=qa_report,
+    )
+    run_ctx.run_summary_path.write_text(summary.model_dump_json(indent=2), encoding="utf-8")
+
+    console.print(
+        f"[bold green]Phase 1 complete[/bold green] for run [cyan]{run_ctx.run_id}[/cyan] -> "
+        f"{discovery_res.sampled_count} sampled, {fetch_summary.succeeded} fetched, "
+        f"{qa_report.total_pages} extracted. Artifacts: {run_ctx.run_dir}"
+    )
+
+
+@app.command()
+def serve(
+    host: str = typer.Option("127.0.0.1", "--host", help="Bind host"),
+    port: int = typer.Option(8080, "--port", help="Bind port"),
+    open_browser: bool = typer.Option(False, "--open", help="Open Web UI in default browser"),
+    fixtures_dir: Optional[Path] = typer.Option(None, "--fixtures-dir", help="Fixtures dir for mock runs"),
+    runs_dir: Optional[Path] = typer.Option(None, "--runs-dir", help="Runs directory (defaults to ./runs)"),
+) -> None:
+    """Launch the local HTML frontend & backend console."""
+    from darkdata_scraper.web.server import run_server
+
+    url = f"http://{host}:{port}"
+    console.print(f"[bold cyan]Dark Data Solutions Console[/bold cyan] running at [link={url}]{url}[/link]")
+    console.print("Press Ctrl+C to stop.")
+    if open_browser:
+        webbrowser.open(url)
+    run_server(host=host, port=port, runs_root=runs_dir, fixtures_dir=fixtures_dir)

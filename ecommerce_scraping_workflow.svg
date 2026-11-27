@@ -1,0 +1,103 @@
+<svg id="workflow-svg" viewBox="0 0 1060 258" class="w-full h-auto min-w-[740px] block" xmlns="http://www.w3.org/2000/svg" style="font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;"><rect width="1060" height="258" fill="#ffffff"></rect>
+        <defs>
+          <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="color-mix(in srgb, #3b3b3b 50%, #ffffff)"></path>
+          </marker>
+          <marker id="arrow-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#bf8803"></path>
+          </marker>
+          <clipPath id="clip-1"><rect x="10" y="10" width="168" height="138" rx="12"></rect></clipPath>
+          <clipPath id="clip-2"><rect x="214" y="10" width="184" height="138" rx="12"></rect></clipPath>
+          <clipPath id="clip-3"><rect x="434" y="10" width="192" height="138" rx="12"></rect></clipPath>
+          <clipPath id="clip-4"><rect x="662" y="10" width="184" height="138" rx="12"></rect></clipPath>
+          <clipPath id="clip-5"><rect x="882" y="10" width="168" height="138" rx="12"></rect></clipPath>
+        </defs>
+
+        
+        <line x1="178" y1="79" x2="208" y2="79" stroke="color-mix(in srgb, #3b3b3b 50%, #ffffff)" stroke-width="2" marker-end="url(#arrow)"></line>
+        <line x1="398" y1="79" x2="428" y2="79" stroke="color-mix(in srgb, #3b3b3b 50%, #ffffff)" stroke-width="2" marker-end="url(#arrow)"></line>
+        <line x1="626" y1="79" x2="656" y2="79" stroke="color-mix(in srgb, #3b3b3b 50%, #ffffff)" stroke-width="2" marker-end="url(#arrow)"></line>
+        <line x1="846" y1="79" x2="876" y2="79" stroke="color-mix(in srgb, #3b3b3b 50%, #ffffff)" stroke-width="2" marker-end="url(#arrow)"></line>
+
+        
+        <line x1="306" y1="148" x2="306" y2="190" stroke="color-mix(in srgb, #3b3b3b 50%, #ffffff)" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arrow)"></line>
+        <line x1="530" y1="148" x2="530" y2="190" stroke="color-mix(in srgb, #3b3b3b 50%, #ffffff)" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arrow)"></line>
+        <line x1="754" y1="196" x2="754" y2="154" stroke="#bf8803" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arrow-accent)"></line>
+
+        
+        <g class="flow-node" role="button" tabindex="0">
+          <rect class="node-box" x="10" y="10" width="168" height="138" rx="12" fill="color-mix(in srgb, #ffffff 70%, #ffffff)" stroke="rgba(0, 0, 0, 0.075)" stroke-width="1.5"></rect>
+          <rect x="10" y="10" width="168" height="5" fill="#0063d3" clip-path="url(#clip-1)"></rect>
+          <rect x="24" y="25" width="32" height="20" rx="6" fill="#ffffff" stroke="rgba(0, 0, 0, 0.075)" stroke-width="1"></rect>
+          <text x="40" y="39" text-anchor="middle" font-size="12" font-weight="700" fill="#0063d3">01</text>
+          <text x="94" y="70" text-anchor="middle" font-size="14" font-weight="700" fill="#3b3b3b">Input URL</text>
+          <text x="94" y="93" text-anchor="middle" font-size="12" fill="color-mix(in srgb, #3b3b3b 50%, #ffffff)">E-commerce site</text>
+          <text x="94" y="111" text-anchor="middle" font-size="12" fill="color-mix(in srgb, #3b3b3b 50%, #ffffff)">or listing page URL</text>
+        </g>
+
+        
+        <g class="flow-node" role="button" tabindex="0">
+          <rect class="node-box" x="214" y="10" width="184" height="138" rx="12" fill="color-mix(in srgb, #ffffff 70%, #ffffff)" stroke="rgba(0, 0, 0, 0.075)" stroke-width="1.5"></rect>
+          <rect x="214" y="10" width="184" height="5" fill="#0063d3" clip-path="url(#clip-2)"></rect>
+          <rect x="228" y="25" width="32" height="20" rx="6" fill="#ffffff" stroke="rgba(0, 0, 0, 0.075)" stroke-width="1"></rect>
+          <text x="244" y="39" text-anchor="middle" font-size="12" font-weight="700" fill="#0063d3">02</text>
+          <text x="306" y="70" text-anchor="middle" font-size="14" font-weight="700" fill="#3b3b3b">PDP Link Extractor</text>
+          <text x="306" y="93" text-anchor="middle" font-size="12" fill="color-mix(in srgb, #3b3b3b 50%, #ffffff)">Finds &amp; filters Product</text>
+          <text x="306" y="111" text-anchor="middle" font-size="12" fill="color-mix(in srgb, #3b3b3b 50%, #ffffff)">Detail Page URLs only</text>
+        </g>
+
+        
+        <g class="flow-node" role="button" tabindex="0">
+          <rect class="node-box" x="234" y="196" width="144" height="44" rx="8" fill="#ffffff" stroke="color-mix(in srgb, #3b3b3b 7.5%, color-mix(in srgb, #ffffff 70%, #ffffff))" stroke-width="1.2"></rect>
+          <text x="306" y="215" text-anchor="middle" font-size="12" font-family="monospace" font-weight="600" fill="#3b3b3b">pdp_urls.txt</text>
+          <text x="306" y="231" text-anchor="middle" font-size="12" fill="color-mix(in srgb, #3b3b3b 50%, #ffffff)">Saved URL list</text>
+        </g>
+
+        
+        <g class="flow-node" role="button" tabindex="0">
+          <rect class="node-box" x="434" y="10" width="192" height="138" rx="12" fill="color-mix(in srgb, #ffffff 70%, #ffffff)" stroke="rgba(0, 0, 0, 0.075)" stroke-width="1.5"></rect>
+          <rect x="434" y="10" width="192" height="5" fill="#005fb8" clip-path="url(#clip-3)"></rect>
+          <rect x="448" y="25" width="32" height="20" rx="6" fill="#ffffff" stroke="rgba(0, 0, 0, 0.075)" stroke-width="1"></rect>
+          <text x="464" y="39" text-anchor="middle" font-size="12" font-weight="700" fill="#005fb8">03</text>
+          <text x="530" y="70" text-anchor="middle" font-size="14" font-weight="700" fill="#3b3b3b">Orchestrator</text>
+          <text x="530" y="93" text-anchor="middle" font-size="12" fill="color-mix(in srgb, #3b3b3b 50%, #ffffff)">Uses Orchestrator API to</text>
+          <text x="530" y="111" text-anchor="middle" font-size="12" fill="color-mix(in srgb, #3b3b3b 50%, #ffffff)">extract each HTML page</text>
+        </g>
+
+        
+        <g class="flow-node" role="button" tabindex="0">
+          <rect class="node-box" x="450" y="196" width="160" height="44" rx="8" fill="#ffffff" stroke="color-mix(in srgb, #3b3b3b 7.5%, color-mix(in srgb, #ffffff 70%, #ffffff))" stroke-width="1.2"></rect>
+          <text x="530" y="215" text-anchor="middle" font-size="12" font-family="monospace" font-weight="600" fill="#3b3b3b">raw_html/*.html</text>
+          <text x="530" y="231" text-anchor="middle" font-size="12" fill="color-mix(in srgb, #3b3b3b 50%, #ffffff)">Extracted HTML pages</text>
+        </g>
+
+        
+        <g class="flow-node" role="button" tabindex="0">
+          <rect class="node-box" x="662" y="10" width="184" height="138" rx="12" fill="color-mix(in srgb, #ffffff 70%, #ffffff)" stroke="rgba(0, 0, 0, 0.075)" stroke-width="1.5"></rect>
+          <rect x="662" y="10" width="184" height="5" fill="#bf8803" clip-path="url(#clip-4)"></rect>
+          <rect x="676" y="25" width="32" height="20" rx="6" fill="#ffffff" stroke="rgba(0, 0, 0, 0.075)" stroke-width="1"></rect>
+          <text x="692" y="39" text-anchor="middle" font-size="12" font-weight="700" fill="#bf8803">04</text>
+          <text x="754" y="70" text-anchor="middle" font-size="14" font-weight="700" fill="#3b3b3b">Content Extractor</text>
+          <text x="754" y="93" text-anchor="middle" font-size="12" fill="color-mix(in srgb, #3b3b3b 50%, #ffffff)">Parses HTML &amp; extracts</text>
+          <text x="754" y="111" text-anchor="middle" font-size="12" fill="color-mix(in srgb, #3b3b3b 50%, #ffffff)">required product details</text>
+        </g>
+
+        
+        <g class="flow-node" role="button" tabindex="0">
+          <rect class="node-box" x="674" y="196" width="160" height="44" rx="8" fill="#ffffff" stroke="#bf8803" stroke-width="1.2" stroke-dasharray="4 3"></rect>
+          <text x="754" y="215" text-anchor="middle" font-size="12" font-weight="600" fill="#bf8803">Extraction Rules</text>
+          <text x="754" y="231" text-anchor="middle" font-size="12" fill="color-mix(in srgb, #3b3b3b 50%, #ffffff)">Configurable rule schema</text>
+        </g>
+
+        
+        <g class="flow-node" role="button" tabindex="0">
+          <rect class="node-box" x="882" y="10" width="168" height="138" rx="12" fill="color-mix(in srgb, #ffffff 70%, #ffffff)" stroke="rgba(0, 0, 0, 0.075)" stroke-width="1.5"></rect>
+          <rect x="882" y="10" width="168" height="5" fill="#107c10" clip-path="url(#clip-5)"></rect>
+          <rect x="896" y="25" width="32" height="20" rx="6" fill="#ffffff" stroke="rgba(0, 0, 0, 0.075)" stroke-width="1"></rect>
+          <text x="912" y="39" text-anchor="middle" font-size="12" font-weight="700" fill="#107c10">05</text>
+          <text x="966" y="70" text-anchor="middle" font-size="14" font-weight="700" fill="#3b3b3b">Structured Output</text>
+          <text x="966" y="93" text-anchor="middle" font-size="12" fill="color-mix(in srgb, #3b3b3b 50%, #ffffff)">Cleaned product data</text>
+          <text x="966" y="111" text-anchor="middle" font-size="12" fill="color-mix(in srgb, #3b3b3b 50%, #ffffff)">in required format</text>
+          <text x="966" y="133" text-anchor="middle" font-size="12" font-weight="600" fill="#107c10">JSON · CSV · Dark Data</text>
+        </g>
+      </svg>
