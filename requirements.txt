@@ -1,0 +1,19 @@
+# Dark Data Solutions (darkdata-scraper) dependencies
+# Requires Python >= 3.11
+# Install runtime + editable CLI entrypoint:
+#   pip install -r requirements.txt
+#   pip install --no-deps -e .
+
+# Core runtime dependencies
+requests>=2.32,<3
+beautifulsoup4>=4.12,<5
+lxml>=5.2,<6
+pydantic>=2.7,<3
+pyyaml>=6.0,<7
+openpyxl>=3.1,<4
+typer>=0.12,<1
+rich>=13.7,<15
+
+# Development & testing
+pytest>=8.2,<9
+responses>=0.25,<1
