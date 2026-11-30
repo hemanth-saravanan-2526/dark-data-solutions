@@ -1,0 +1,436 @@
+"""Dual-mode Search Discovery Audit & Offline Simulation Engine."""
+
+from __future__ import annotations
+
+import math
+import re
+from collections import Counter
+from typing import Any, Callable
+
+from darkdata_scraper.config import OrchestratorConfig
+from darkdata_scraper.orchestrator.client import OrchestratorClient
+from darkdata_scraper.phase2.llm_client import Phase2LLMClient
+from darkdata_scraper.phase2.models import (
+    AuditedProduct,
+    CategorySchema,
+    ProductSearchRef,
+    SearchQueryResult,
+    SearchResultRow,
+    VerdictCode,
+)
+
+_TOKEN_RE = re.compile(r"[a-z0-9]+", re.I)
+_STOPWORDS = frozenset({"the", "a", "an", "for", "with", "in", "on", "of", "and", "or", "to", "that", "fits"})
+
+_QUERY_GEN_PROMPT = """You are designing a Shopper Search Discovery benchmark for an e-commerce Dark Data audit.
+Given the CategorySchema (decision_attrs and their canonical allowed_values) and a summary of product subtypes & brands, generate 12 to 14 realistic shopper search queries covering BOTH:
+- Short keywords (1–3 words targeting a single decision attribute or product need, e.g. "warm winter jacket", "small tote bag", "summer suit")
+- Detailed queries (4–8 words combining 2+ attributes or negative constraints, e.g. "waterproof hooded jacket for minus 10", "jacket without hood", "tote bag that fits 13 inch laptop")
+
+Return ONLY a valid JSON object:
+{
+  "queries": [
+    {
+      "id": "Q1",
+      "attr": "Exact decision attribute name from decision_attrs, or 'Combination'",
+      "q": "The realistic shopper search query string",
+      "kind": "Short | Detailed",
+      "required_criteria": {
+        "<decision_attr_name>": ["Allowed value 1", "Allowed value 2"]
+      },
+      "excluded_criteria": {
+        "<decision_attr_name>": ["Contradicting value"]
+      },
+      "subtype_filter": []
+    }
+  ]
+}
+
+Rules:
+- Every attribute key in `required_criteria` and `excluded_criteria` MUST match a `name` in `decision_attrs`!
+- Every value in `required_criteria` and `excluded_criteria` MUST come from that attribute's `allowed_values`!
+- Include at least 1 Short query per decision_attr, at least 3 Detailed Combination queries, and at least 1 negative-constraint query using `excluded_criteria` (if applicable to this category)."""
+
+
+def _tokenize(text: str, *, drop_stopwords: bool = True) -> list[str]:
+    tokens = _TOKEN_RE.findall(text.lower())
+    if drop_stopwords:
+        return [t for t in tokens if t not in _STOPWORDS and len(t) > 1]
+    return tokens
+
+
+def _today_searchable_text(product: AuditedProduct, schema: CategorySchema) -> str:
+    """Build text visible to a retailer's TODAY keyword + existing-filter search index (NO dark data)."""
+    parts: list[str] = [
+        product.name,
+        product.brand,
+        product.retailer_type or "",
+        product.col or "",
+    ]
+    for attr_spec in schema.all_attrs:
+        t_st = product.today.get(attr_spec.name)
+        if t_st and t_st.st == "filter" and t_st.ev:
+            parts.append(t_st.ev)
+    return " ".join(parts)
+
+
+def _norm_tokens(text: str) -> set[str]:
+    return {t for t in _TOKEN_RE.findall(text.lower()) if len(t) > 1}
+
+
+def _value_matches_candidates(actual_value: str, targets: list[str]) -> bool:
+    act_low = actual_value.strip().lower()
+    if not act_low:
+        return False
+    act_parts = {p.strip().lower() for p in re.split(r"[,;/]+", act_low) if p.strip()}
+    for target in targets:
+        t_low = target.strip().lower()
+        if not t_low:
+            continue
+        if act_low == t_low or t_low in act_parts:
+            return True
+        if t_low in act_low or act_low in t_low:
+            return True
+    return False
+
+
+def grade_product_against_query(
+    product: AuditedProduct,
+    query: SearchQueryResult,
+) -> tuple[VerdictCode, str]:
+    """
+    Strictly grade whether a product satisfies a query's structured criteria.
+    Returns ('M' | 'N' | 'W', reason_text).
+    """
+    if query.subtype_filter:
+        sub_low = (product.subtype or "").lower()
+        rt_low = (product.retailer_type or "").lower()
+        allowed_subs = [s.lower() for s in query.subtype_filter]
+        if not any(s in sub_low or s in rt_low for s in allowed_subs):
+            return "W", f"Product subtype '{product.subtype}' does not match query target"
+
+    for attr_name, excl_vals in query.excluded_criteria.items():
+        if not excl_vals:
+            continue
+        a_st = product.after.get(attr_name)
+        if a_st and not a_st.nba and not a_st.nap and a_st.v:
+            if _value_matches_candidates(a_st.v, excl_vals):
+                return "W", f"{attr_name} is '{a_st.v}' — contradicts query requirement"
+
+    unconfirmed_reasons: list[str] = []
+    match_evidences: list[str] = []
+    for attr_name, req_vals in query.required_criteria.items():
+        if not req_vals:
+            continue
+        a_st = product.after.get(attr_name)
+        if a_st is None or a_st.nap:
+            return "W", f"{attr_name} not applicable to {product.subtype}"
+        if a_st.nba:
+            t_ev = (product.today.get(attr_name).ev if product.today.get(attr_name) else "") or ""
+            unconfirmed_reasons.append(
+                f"{attr_name} not confirmed on page" + (f" ({t_ev})" if t_ev else "")
+            )
+            continue
+        if _value_matches_candidates(a_st.v, req_vals):
+            match_evidences.append(f"{attr_name}: {a_st.v}")
+        else:
+            return "W", f"{attr_name} is '{a_st.v}' (query needs {' / '.join(req_vals)})"
+
+    if unconfirmed_reasons:
+        return "N", "; ".join(unconfirmed_reasons)
+
+    return "M", "; ".join(match_evidences) or "Confirmed across required attributes"
+
+
+def _bm25_scores(docs_tokens: list[list[str]], query_tokens: list[str]) -> list[float]:
+    if not docs_tokens or not query_tokens:
+        return [0.0] * len(docs_tokens)
+    n_docs = len(docs_tokens)
+    avgdl = sum(len(d) for d in docs_tokens) / max(1, n_docs)
+    df: Counter[str] = Counter()
+    for d in docs_tokens:
+        for tok in set(d):
+            df[tok] += 1
+
+    k1, b = 1.2, 0.75
+    scores: list[float] = []
+    for doc in docs_tokens:
+        tf = Counter(doc)
+        dl = len(doc) or 1
+        sc = 0.0
+        for qt in query_tokens:
+            f = tf.get(qt, 0)
+            if f == 0:
+                # Soft prefix overlap for singular/plural variations
+                f = sum(cnt for term, cnt in tf.items() if len(term) >= 4 and (term.startswith(qt) or qt.startswith(term)))
+            if f > 0:
+                idf = math.log(1.0 + (n_docs - df.get(qt, 0) + 0.5) / (df.get(qt, 0) + 0.5))
+                denom = f + k1 * (1.0 - b + b * dl / max(1.0, avgdl))
+                sc += idf * (f * (k1 + 1.0)) / denom
+        scores.append(sc)
+    return scores
+
+
+def simulate_single_query(
+    query: SearchQueryResult,
+    products: list[AuditedProduct],
+    schema: CategorySchema,
+    total_catalog: int = 100,
+) -> SearchQueryResult:
+    """Run deterministic TODAY lexical index vs AFTER enriched index simulation on one query."""
+    # Note: Naive keyword index keeps negation targets ("without hood" -> ["hood", "without"])
+    q_tokens = _tokenize(query.q, drop_stopwords=True)
+    docs = [_tokenize(_today_searchable_text(p, schema), drop_stopwords=True) for p in products]
+    scores = _bm25_scores(docs, q_tokens)
+
+    # Sort descending by TODAY lexical score, tie-break by inverse catalog rank (best sellers first)
+    ranked_indices = sorted(
+        range(len(products)),
+        key=lambda idx: (-round(scores[idx], 6), products[idx].rank or products[idx].n),
+    )
+
+    rel_list: list[int] = []
+    after_found_list: list[int] = []
+    pos_map: dict[str, int | None] = {}
+    top_rows: list[SearchResultRow] = []
+
+    for rank_pos, idx in enumerate(ranked_indices, start=1):
+        prod = products[idx]
+        verdict, why = grade_product_against_query(prod, query)
+        if verdict == "M":
+            rel_list.append(prod.n)
+            after_found_list.append(prod.n)
+
+        # In TODAY's keyword search, an item is only genuinely retrieved if it scored > 0
+        if scores[idx] > 0.0 and rank_pos <= 20:
+            if verdict == "M" or verdict == "W":
+                pos_map[str(prod.n)] = rank_pos
+
+        if len(top_rows) < 10 and (scores[idx] > 0.0 or len(top_rows) < min(5, len(products))):
+            top_rows.append(
+                SearchResultRow(
+                    rank=len(top_rows) + 1,
+                    product_name=f"{prod.brand} {prod.name}".strip() if prod.brand and prod.brand.lower() not in prod.name.lower() else prod.name,
+                    verdict=verdict,
+                    why=why,
+                    pilot_n=prod.n,
+                )
+            )
+
+    matched_count = sum(1 for s in scores if s > 0.0)
+    scale = max(1.0, total_catalog / max(1, len(products)))
+    est_results = max(matched_count, int(round(matched_count * scale)))
+
+    # Compute main failure reason from non-matching top-10 rows
+    bad_whys = [r.why for r in top_rows if r.verdict != "M"]
+    summary_reason = bad_whys[0] if bad_whys else "All top results confirmed"
+    if len(bad_whys) > 1:
+        unconf = sum(1 for r in top_rows if r.verdict == "N")
+        wrong = sum(1 for r in top_rows if r.verdict == "W")
+        if wrong >= unconf:
+            summary_reason = next((r.why for r in top_rows if r.verdict == "W"), summary_reason)
+        else:
+            summary_reason = next((r.why for r in top_rows if r.verdict == "N"), summary_reason)
+
+    return query.model_copy(
+        update={
+            "n_results": est_results,
+            "rows": top_rows,
+            "rel": rel_list,
+            "pos": pos_map,
+            "after_found": after_found_list,
+            "reason": summary_reason,
+            "simulated": True,
+        }
+    )
+
+
+def _try_live_search_for_query(
+    query: SearchQueryResult,
+    schema: CategorySchema,
+    products: list[AuditedProduct],
+    llm_client: Phase2LLMClient,
+    orch_client: OrchestratorClient,
+    run_id: str,
+) -> SearchQueryResult | None:
+    """Attempt live site search via Orchestrator and grade top-10; return None if blocked."""
+    if not schema.search_url_template or "{q}" not in schema.search_url_template:
+        return None
+    from urllib.parse import quote_plus
+    from bs4 import BeautifulSoup
+
+    search_url = schema.search_url_template.replace("{q}", quote_plus(query.q))
+    res = orch_client.fetch_url(search_url, run_id=f"{run_id}-search")
+    if not res.ok or not res.html_content:
+        return None
+
+    soup = BeautifulSoup(res.html_content, "lxml")
+    candidates: list[dict[str, str]] = []
+    seen_urls: set[str] = set()
+    for a in soup.find_all("a", href=True):
+        if a.find_parent(["nav", "header", "footer"]):
+            continue
+        txt = re.sub(r"\s+", " ", a.get_text(" ", strip=True)).strip()
+        href = str(a["href"]).strip()
+        if len(txt) < 8 or href.startswith("#") or href in seen_urls:
+            continue
+        seen_urls.add(href)
+        candidates.append({"title": txt[:140], "url": href})
+        if len(candidates) >= 20:
+            break
+    if len(candidates) < 3:
+        return None
+
+    # Grade top 10 live candidates with LLM and match any pilot URLs
+    sim = simulate_single_query(query, products, schema, total_catalog=max(len(products), 50))
+    grade_resp = llm_client.complete_json(
+        "Grade top-10 live e-commerce search results for a query as 'M' (Match), 'N' (Not confirmed), or 'W' (Wrong). Return ONLY JSON: {\"rows\": [{\"rank\": 1, \"product_name\": \"...\", \"verdict\": \"M|N|W\", \"why\": \"...\"}]}",
+        {"query": query.q, "required_criteria": query.required_criteria, "excluded_criteria": query.excluded_criteria, "candidates": candidates[:10]},
+    )
+    rows: list[SearchResultRow] = []
+    pilot_by_slug = {p.url.split("?")[0].rstrip("/").split("/")[-1]: p.n for p in products}
+    pos_map: dict[str, int | None] = {}
+    for rank_idx, cand in enumerate(candidates[:20], start=1):
+        slug = cand["url"].split("?")[0].rstrip("/").split("/")[-1]
+        if slug in pilot_by_slug:
+            pos_map[str(pilot_by_slug[slug])] = rank_idx
+
+    for idx, r in enumerate(grade_resp.get("rows") or [], start=1):
+        if not isinstance(r, dict):
+            continue
+        v = str(r.get("verdict") or "N").strip().upper()
+        if v not in {"M", "N", "W"}:
+            v = "N"
+        rows.append(
+            SearchResultRow(
+                rank=int(r.get("rank") or idx),
+                product_name=str(r.get("product_name") or "")[:140],
+                verdict=v,  # type: ignore[arg-type]
+                why=str(r.get("why") or ""),
+            )
+        )
+    if not rows:
+        return None
+
+    return sim.model_copy(update={"rows": rows[:10], "pos": pos_map, "simulated": False})
+
+
+def generate_and_run_search_audit(
+    schema: CategorySchema,
+    audited_products: list[AuditedProduct],
+    llm_client: Phase2LLMClient,
+    *,
+    search_mode: str = "simulated",
+    total_catalog: int = 100,
+    run_id: str = "phase2-search",
+    on_event: Callable[[str], None] | None = None,
+) -> tuple[list[SearchQueryResult], str]:
+    """Generate dynamic shopper queries and run offline simulation (plus optional live search)."""
+    if on_event:
+        on_event("Generating category-specific shopper search queries...")
+
+    subtypes = sorted({p.subtype for p in audited_products if p.subtype})
+    raw = llm_client.complete_json(
+        _QUERY_GEN_PROMPT,
+        {
+            "retailer_name": schema.retailer_name,
+            "category_name": schema.category_name,
+            "decision_attrs": [a.model_dump() for a in schema.decision_attrs],
+            "product_subtypes": subtypes,
+        },
+    )
+
+    valid_attr_names = {a.name for a in schema.decision_attrs}
+    generated: list[SearchQueryResult] = []
+    for idx, item in enumerate(raw.get("queries") or [], start=1):
+        if not isinstance(item, dict) or not item.get("q"):
+            continue
+        attr_lbl = str(item.get("attr") or "Combination").strip()
+        if attr_lbl not in valid_attr_names and attr_lbl != "Combination":
+            attr_lbl = "Combination"
+        kind_raw = str(item.get("kind") or "Short").strip().lower()
+        kind = "Detailed" if "det" in kind_raw else "Short"
+        req_clean = {
+            str(k): [str(v) for v in vs]
+            for k, vs in (item.get("required_criteria") or {}).items()
+            if str(k) in valid_attr_names and isinstance(vs, list) and vs
+        }
+        excl_clean = {
+            str(k): [str(v) for v in vs]
+            for k, vs in (item.get("excluded_criteria") or {}).items()
+            if str(k) in valid_attr_names and isinstance(vs, list) and vs
+        }
+        if not req_clean and not excl_clean:
+            continue
+        generated.append(
+            SearchQueryResult(
+                id=str(item.get("id") or f"Q{idx}"),
+                attr=attr_lbl,
+                q=str(item["q"]).strip(),
+                kind=kind,  # type: ignore[arg-type]
+                required_criteria=req_clean,
+                excluded_criteria=excl_clean,
+                subtype_filter=[str(s) for s in (item.get("subtype_filter") or []) if str(s).strip()],
+            )
+        )
+
+    # Guarantee at least one fallback query per decision attribute if model returned sparse set
+    if not generated:
+        for idx, spec in enumerate(schema.decision_attrs, start=1):
+            val = spec.allowed_values[0] if spec.allowed_values else "Confirmed"
+            generated.append(
+                SearchQueryResult(
+                    id=f"Q{idx}",
+                    attr=spec.name,
+                    q=f"{val.lower()} {schema.category_name.lower()}",
+                    kind="Short",
+                    required_criteria={spec.name: [val]},
+                )
+            )
+
+    if on_event:
+        mode_lbl = "Live Site Search + Simulator fallback" if search_mode == "live" else "Offline Dual-Index Simulator"
+        on_event(f"Running search audit across {len(generated)} queries ({mode_lbl})...")
+
+    orch_client = OrchestratorClient(OrchestratorConfig()) if search_mode == "live" else None
+    results: list[SearchQueryResult] = []
+    live_hits = 0
+    sim_hits = 0
+
+    for q_obj in generated:
+        live_res = None
+        if orch_client is not None:
+            try:
+                live_res = _try_live_search_for_query(
+                    q_obj, schema, audited_products, llm_client, orch_client, run_id
+                )
+            except Exception:
+                live_res = None
+        if live_res is not None:
+            results.append(live_res)
+            live_hits += 1
+        else:
+            results.append(simulate_single_query(q_obj, audited_products, schema, total_catalog=total_catalog))
+            sim_hits += 1
+
+    # Populate per-product cross-links (product.sr)
+    for prod in audited_products:
+        prod.sr = []
+        p_key = str(prod.n)
+        for q_res in results:
+            is_rel = prod.n in q_res.rel
+            pos_val = q_res.pos.get(p_key)
+            if is_rel or pos_val is not None:
+                prod.sr.append(
+                    ProductSearchRef(
+                        id=q_res.id,
+                        q=q_res.q,
+                        attr=q_res.attr,
+                        rel=is_rel,
+                        pos=pos_val,
+                        after_found=(prod.n in q_res.after_found),
+                    )
+                )
+
+    actual_mode = "live" if (live_hits > 0 and sim_hits == 0) else ("hybrid" if live_hits > 0 else "simulated")
+    return results, actual_mode

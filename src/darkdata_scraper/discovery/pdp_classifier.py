@@ -28,6 +28,26 @@ _STATIC_EXTENSIONS = (
 _TEMPLATE_TOKENS = ("${", "{{", "}}", "%7b%7b", "%24%7b")
 _LOCALE_PREFIX_RE = re.compile(r"^/([a-z]{2}(?:-[a-z]{2})?)(?:/|$)", re.I)
 _COLLECTION_PRODUCT_RE = re.compile(r"^(/collections/[^/]+)(/products/[^/?#]+)$", re.I)
+_PAGINATION_QUERY_KEYS = frozenset(
+    {"page", "p", "pg", "pagenumber", "page_number", "start", "offset", "cursor"}
+)
+_PAGINATION_CONTAINER_TOKENS = ("pagination", "pager", "loadmore", "load-more")
+_ISO_LANGS = frozenset(
+    {
+        "ar", "bg", "cs", "da", "de", "el", "en", "es", "fi", "fr", "he", "hu",
+        "id", "it", "ja", "ko", "ms", "nl", "no", "pl", "pt", "ro", "ru", "sv",
+        "th", "tr", "uk", "vi", "zh",
+    }
+)
+_ISO_REGIONS = frozenset(
+    {
+        "ae", "ap", "ar", "at", "au", "be", "br", "ca", "ch", "cl", "cn", "co",
+        "cz", "de", "dk", "es", "eu", "fi", "fr", "gb", "gr", "hk", "hu", "id",
+        "ie", "il", "in", "it", "jp", "kr", "mx", "my", "nl", "no", "nz", "ph",
+        "pl", "pt", "ro", "row", "ru", "sa", "se", "sg", "th", "tr", "tw", "uk",
+        "us", "vn", "za",
+    }
+)
 
 
 def _registrable_host(netloc: str) -> str:
@@ -42,9 +62,40 @@ def _extract_locale_prefix(path: str) -> str | None:
     if not match:
         return None
     token = match.group(1).lower()
-    # Treat 2-letter/region codes as locale prefixes (exclude common non-locale folders like /en? /pd /dp)
-    if "-" in token or token in {"en", "de", "fr", "es", "it", "nl", "uk", "us"}:
+    if "-" in token:
+        lang, region = token.split("-", 1)
+        if lang in _ISO_LANGS and region in _ISO_REGIONS:
+            return token
+        return None
+    if token in {"en", "de", "fr", "es", "it", "nl", "uk", "us"}:
         return token
+    return None
+
+
+def _normalized_path_key(path: str) -> str:
+    cleaned = (path or "/").rstrip("/").lower()
+    return cleaned or "/"
+
+
+def _is_pagination_anchor(anchor_tag: Tag | None) -> str | None:
+    if anchor_tag is None:
+        return None
+    rels = [str(r).lower() for r in (anchor_tag.get("rel") or [])]
+    if "next" in rels or "prev" in rels:
+        return "pagination_link"
+    for parent in anchor_tag.find_parents(["nav", "div", "section", "ul", "ol"]):
+        blob = " ".join(
+            [
+                " ".join(parent.get("class", [])),
+                str(parent.get("id") or ""),
+                str(parent.get("aria-label") or ""),
+                str(parent.get("data-testid") or ""),
+                str(parent.get("data-test-id") or ""),
+                str(parent.get("data-auto-id") or ""),
+            ]
+        ).lower()
+        if any(tok in blob for tok in _PAGINATION_CONTAINER_TOKENS):
+            return "pagination_container"
     return None
 
 
@@ -55,6 +106,7 @@ class PdpClassifier:
         self.base_url = base_url
         parsed_base = urlparse(base_url)
         self.base_host = _registrable_host(parsed_base.netloc)
+        self.base_path = _normalized_path_key(parsed_base.path)
         self.base_locale = _extract_locale_prefix(parsed_base.path)
         self.settings = settings
         self.positive_res = [re.compile(p, re.I) for p in settings.positive_pdp_patterns]
@@ -133,6 +185,17 @@ class PdpClassifier:
             if cand_locale and cand_locale != self.base_locale:
                 return False, normalized, f"cross_locale:{cand_locale}"
 
+        if _normalized_path_key(parsed.path) == self.base_path:
+            return False, normalized, "same_listing_path"
+
+        query_keys = {k.lower() for k in parse_qs(parsed.query, keep_blank_values=True)}
+        if query_keys & _PAGINATION_QUERY_KEYS:
+            return False, normalized, "pagination_query_param"
+
+        pag_reason = _is_pagination_anchor(anchor_tag)
+        if pag_reason is not None:
+            return False, normalized, pag_reason
+
         for neg_re in self.negative_res:
             if neg_re.search(parsed.path):
                 return False, normalized, f"negative_pattern:{neg_re.pattern}"
@@ -140,7 +203,7 @@ class PdpClassifier:
         if any(pos_re.search(parsed.path) for pos_re in self.positive_res):
             return True, normalized, "positive_pdp_pattern"
 
-        # Fallback DOM context scoring for custom flat-slug sites
+        # Fallback DOM context scoring for custom flat-slug or unknown URL structures
         score = 0
         if from_json_ld:
             score += 5
@@ -155,18 +218,80 @@ class PdpClassifier:
                     if parent_div is None:
                         break
                     txt = parent_div.get_text(" ", strip=True)
-                    if len(txt) <= 500 and parent_div.find("img") is not None and re.search(r"[$€£₹]\s*\d+|\d+[.,]\d{2}", txt):
+                    if (
+                        len(txt) <= 500
+                        and parent_div.find(["img", "picture"]) is not None
+                        and re.search(r"[$€£₹]\s*\d+|\d+[.,]\d{2}", txt)
+                    ):
                         card = parent_div
                         break
                     cur = parent_div
                 if card is None:
                     card = anchor_tag.find_parent("div")
             if card is not None:
-                has_img = card.find("img") is not None
+                distinct_hrefs = {
+                    str(a.get("href") or "").split("#", 1)[0].strip()
+                    for a in card.find_all("a", href=True)
+                    if str(a.get("href") or "").strip()
+                    and not str(a.get("href") or "").strip().startswith(("#", "javascript:"))
+                }
                 card_text = card.get_text(" ", strip=True)
-                has_price = bool(re.search(r"[$€£₹]\s*\d+|\d+[.,]\d{2}", card_text))
-                if has_img and has_price:
-                    score += 3
+                nested_articles = [el for el in card.find_all("article") if el is not card]
+                is_single_tile = (
+                    len(distinct_hrefs) <= 4
+                    and len(card_text) <= 600
+                    and not nested_articles
+                )
+                if is_single_tile:
+                    has_img = card.find(["img", "picture"]) is not None
+                    has_price = bool(re.search(r"[$€£₹]\s*\d+|\d+[.,]\d{2}", card_text))
+                    has_heading = card.find(["h2", "h3", "h4"]) is not None
+                    if (has_img and has_price) or (
+                        card.name in {"article", "li"}
+                        and has_price
+                        and has_heading
+                        and len(distinct_hrefs) <= 2
+                    ):
+                        score += 3
         if score >= 3:
             return True, normalized, f"dom_score:{score}"
         return False, normalized, f"low_pdp_confidence:{score}"
+
+
+_PID_ATTR_NAMES = (
+    "data-product-id",
+    "data-pid",
+    "data-sku",
+    "data-item-id",
+    "data-productid",
+    "data-style-id",
+)
+_DUAL_ID_PATH_RE = re.compile(r"--(\d+-\d+)/?$")
+_MARKER_ID_PATH_RE = re.compile(r"/(?:prd|products?|p|pd|dp|item|sku|style)/([^/?#]+)/?$", re.I)
+_MARKER_SEGMENT_RE = re.compile(r"/(?:prd|dp|pd|item)/([^/?#]+)", re.I)
+_HTML_SUFFIX_ID_RE = re.compile(r"-([a-z0-9]{5,}(?:-[a-z0-9]{2,})?)\.html?$", re.I)
+_TRAILING_NUM_ID_RE = re.compile(r"/(\d{5,})/?$")
+
+
+def extract_product_id(url: str, card_tag: Tag | None = None) -> str:
+    """Extract a stable product ID from DOM attributes or generic URL path structure."""
+    if card_tag is not None:
+        for attr in _PID_ATTR_NAMES:
+            val = card_tag.get(attr)
+            if isinstance(val, str) and len(val.strip()) >= 3 and val.strip().lower() not in {"true", "false"}:
+                return val.strip()
+        for child in card_tag.select(",".join(f"[{a}]" for a in _PID_ATTR_NAMES))[:2]:
+            for attr in _PID_ATTR_NAMES:
+                val = child.get(attr)
+                if isinstance(val, str) and len(val.strip()) >= 3 and val.strip().lower() not in {"true", "false"}:
+                    return val.strip()
+
+    path = urlparse(url).path or "/"
+    for pat in (_DUAL_ID_PATH_RE, _MARKER_ID_PATH_RE, _MARKER_SEGMENT_RE, _HTML_SUFFIX_ID_RE, _TRAILING_NUM_ID_RE):
+        m = pat.search(path)
+        if m:
+            tok = re.sub(r"\.html?$", "", m.group(1), flags=re.I).strip()
+            if tok:
+                return tok
+
+    return path.strip("/").lower() or url.lower()

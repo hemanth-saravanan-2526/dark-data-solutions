@@ -119,7 +119,7 @@ fields:
   material_composition:
     required: false
     sources:
-      - { type: spec_table, key_contains: ["outer fabric", "material", "fabric", "composition", "filling", "lining", "shell"], join_all: true }
+      - { type: spec_table, key_contains: ["outer fabric", "material", "fabric", "composition", "filling", "lining", "shell", "upper", "sole", "body", "main"], join_all: true }
       - { type: evidence_regex, patterns: ["\\b\\d{1,3}%\\s*[A-Za-z]+"] }
     transforms: [strip, normalize_whitespace]
 

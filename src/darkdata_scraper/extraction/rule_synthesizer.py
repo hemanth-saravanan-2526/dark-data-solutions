@@ -139,6 +139,11 @@ def prune_html_for_llm(html_content: str, max_dom_chars: int = 28000) -> dict[st
         if txt:
             json_ld_snippets.append(txt[:2000])
 
+    _detail_key_re = re.compile(
+        r'"(?:sizeAndFit|size_and_fit|careInfo|care_info|careInstructions|aboutMe|about_me|'
+        r'materialComposition|materials|composition|measurements|productType|fitInfo)"\s*:',
+        re.I,
+    )
     data_scripts: list[dict[str, str]] = []
     for sc in soup.find_all("script"):
         if sc.get("type") and "ld+json" in str(sc.get("type")).lower():
@@ -148,14 +153,31 @@ def prune_html_for_llm(html_content: str, max_dom_chars: int = 28000) -> dict[st
             continue
         sid = str(sc.get("id") or "")
         low = raw[:1500].lower()
-        if sid or any(tok in low for tok in ('"sku"', '"price"', '"offers"', '"sizes"', '"color"')):
+        has_detail_keys = bool(_detail_key_re.search(raw))
+        if sid or has_detail_keys or any(tok in low for tok in ('"sku"', '"price"', '"offers"', '"sizes"', '"color"')):
+            snippet = re.sub(r"\s+", " ", raw)[:3000]
+            # Preserve embedded product-detail windows even when a script is > 3,000 chars long
+            if has_detail_keys and len(raw) > 3000:
+                extra_windows: list[str] = []
+                last_end = 0
+                for dm in _detail_key_re.finditer(raw):
+                    if dm.start() < last_end:
+                        continue
+                    w_start = max(0, dm.start() - 250)
+                    w_end = min(len(raw), dm.end() + 900)
+                    last_end = w_end
+                    extra_windows.append(re.sub(r"\s+", " ", raw[w_start:w_end]))
+                    if sum(len(w) for w in extra_windows) >= 4000:
+                        break
+                if extra_windows:
+                    snippet = snippet[:1500] + " ... " + " | ".join(extra_windows)[:4000]
             data_scripts.append(
                 {
                     "id": sid,
-                    "snippet": re.sub(r"\s+", " ", raw)[:3000],
+                    "snippet": snippet,
                 }
             )
-        if len(data_scripts) >= 3:
+        if len(data_scripts) >= 4:
             break
 
     # Strip non-content noise before serializing DOM structure
@@ -231,6 +253,8 @@ def validate_and_sanitize_override(
                 stype = str(src.get("type") or "").strip()
                 if stype not in _ALLOWED_SOURCE_TYPES:
                     continue
+                if fname.strip() == "specifications" and stype not in {"css_kv", "pre_extracted", "script_json"}:
+                    continue
                 if stype in {"css", "css_all"}:
                     sel = str(src.get("selector") or "").strip()
                     if not sel:
@@ -247,6 +271,17 @@ def validate_and_sanitize_override(
                             sample_soups[0].select(str(src.get("key_selector") or ""))
                             sample_soups[0].select(str(src.get("value_selector") or ""))
                     except Exception:
+                        continue
+                if stype == "xpath":
+                    expr = str(src.get("expr") or "").strip()
+                    if not expr:
+                        continue
+                    # Reject brittle product-specific literal text predicates like contains(text(), "Treat with")
+                    if re.search(
+                        r"contains\s*\([^)]*(?:text\(\)|normalize-space\(\s*(?:text\(\)|\.)?\s*\))",
+                        expr,
+                        re.I,
+                    ):
                         continue
                 if stype in {"regex", "evidence_regex", "script_json"}:
                     pats = list(src.get("patterns") or [])
@@ -316,7 +351,12 @@ Allowed source types ONLY (never emit "custom"):
 - {"type": "spec_table", "key_contains": ["material", "fabric"], "join_all": true}
 - {"type": "evidence_regex", "patterns": ["..."]}
 
-Focus strictly on fixing the requested low-fill/missing target fields using selectors or inline JSON present in the sample HTML. Prefer clean semantic selectors over fragile hashed CSS classes."""
+STRICT FIELD TYPE CONSTRAINTS:
+- `specifications` MUST produce a `dict[str, str]` (use `spec_kv_rules` or `css_kv`; NEVER emit `css_all` or `css` returning a list/string for `specifications` — plain bullet lists belong in `description`, or omit `specifications` if only flat bullets exist).
+- `sizes`, `available_colours`, `gallery_images` MUST produce a `list[str]` (use `css_all` or `script_json`).
+- All other fields (`product_name`, `brand`, `sku`, `price`, `currency`, `colour`, `material_composition`, `care_instructions`, `description`) MUST produce a single scalar value (`css`, `meta`, `json_ld`, `script_json`, `spec_table`, `regex`).
+
+Focus strictly on fixing the requested low-fill/missing target fields using structural selectors, `spec_table`, `pre_extracted`, or inline `script_json` present in the sample HTML. Prefer clean semantic selectors over fragile hashed CSS classes, and NEVER emit brittle product-specific literal text XPaths like `contains(text(), "Treat with")` or `contains(normalize-space(text()), "Lining:")` that only match one item."""
 
 
 class OpenAIRuleSynthesizer:
@@ -568,12 +608,42 @@ def synthesize_site_rules_for_run(
         encoding="utf-8",
     )
     try:
+        from darkdata_scraper.extraction.content_extractor import build_product_record
+
         merged_rules = load_rules(base_rules_path or DEFAULT_RULES_PATH, site_override_path=tmp_override_path)
         fresh_pages = [
             parse_html_page(u, _read_html_snapshot(p))
             for u, p in benchmark_samples
         ]
-        after_filled = _count_filled_targets(fresh_pages, merged_rules, target_fields)
+        # Validate every benchmark sample against ProductRecord schema before persisting rules
+        for (b_url, b_path), page in zip(benchmark_samples, fresh_pages):
+            apply_site_kv_rules(page, merged_rules)
+            ext, miss = evaluate_rules(page, merged_rules)
+            build_product_record(
+                b_url,
+                {"html_path": str(b_path), "final_url": b_url},
+                page,
+                ext,
+                miss,
+                {},
+            )
+        fresh_pages_clean = [
+            parse_html_page(u, _read_html_snapshot(p))
+            for u, p in benchmark_samples
+        ]
+        after_filled = _count_filled_targets(fresh_pages_clean, merged_rules, target_fields)
+    except Exception as exc:
+        _emit(f"Synthesized rules for {domain} failed schema validation ({exc}); discarding.")
+        return SynthesisResult(
+            status="skipped_validation_error",
+            domain=domain,
+            model=cfg.model,
+            target_fields=target_fields,
+            before_filled=before_filled,
+            after_filled=before_filled,
+            error=str(exc),
+            notes="Synthesized rules failed ProductRecord schema validation.",
+        )
     finally:
         if tmp_override_path.exists():
             tmp_override_path.unlink()

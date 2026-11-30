@@ -39,8 +39,12 @@ class SampledProductMeta(BaseModel):
 
     sample_index: int
     rank: int
+    target_rank: int | None = None
     segment: SegmentType
     url: str
+    product_id: str | None = None
+    brand_canonical: str | None = None
+    style_key: str | None = None
     listing_page: int
     position_on_page: int
     listing_title: str | None = None
@@ -48,6 +52,83 @@ class SampledProductMeta(BaseModel):
     listing_review_count: int | None = None
     total_catalog_products: int
     discovery_strategy: str
+
+
+class CatalogListItem(BaseModel):
+    """One deduplicated entry in the saved full sorted category snapshot."""
+
+    rank: int
+    product_id: str
+    url: str
+    listing_page: int
+    position_on_page: int
+    title: str | None = None
+    brand_raw: str | None = None
+    price: str | None = None
+    review_count: int | None = None
+    sponsored: bool = False
+
+
+class CategoryFullListSnapshot(BaseModel):
+    """Full sorted category list snapshot saved once with capture timestamp (Rules 2-3)."""
+
+    captured_at: str
+    input_url: str
+    resolved_sorted_url: str
+    sort_source: SortSourceType
+    detected_sort_label: str | None = None
+    core_product_types: list[str] = Field(default_factory=list)
+    pages_fetched: int
+    raw_items_count: int
+    duplicates_removed: int
+    unique_count_n: int
+    items: list[CatalogListItem] = Field(default_factory=list)
+
+
+class SamplingPickRecord(BaseModel):
+    """One picked PDP and its eligibility metadata (Rule 6)."""
+
+    sample_index: int
+    target_rank: int
+    picked_rank: int
+    segment: SegmentType
+    product_id: str
+    url: str
+    brand_raw: str | None = None
+    brand_canonical: str | None = None
+    style_key: str | None = None
+    product_type: str | None = None
+    brand_cap_relaxed: bool = False
+
+
+class SamplingSkipRecord(BaseModel):
+    """One skipped candidate rank and the eligibility rule that rejected it (Rules 5-6)."""
+
+    target_sample_index: int | None = None
+    target_rank: int | None = None
+    skipped_rank: int | None = None
+    product_id: str | None = None
+    url: str
+    rule: str
+    reason: str
+
+
+class SamplingAuditReport(BaseModel):
+    """Full audit log of N, C, 25 targets, picks, and skips (Rule 6)."""
+
+    captured_at: str
+    category_url: str
+    resolved_sorted_url: str
+    sort_source: SortSourceType
+    core_product_types: list[str] = Field(default_factory=list)
+    max_per_brand: int = 3
+    raw_items_crawled: int = 0
+    duplicates_removed_by_product_id: int = 0
+    n: int
+    c: int
+    targets: list[TargetSlot] = Field(default_factory=list)
+    picks: list[SamplingPickRecord] = Field(default_factory=list)
+    skips: list[SamplingSkipRecord] = Field(default_factory=list)
 
 
 class RejectedUrl(BaseModel):
@@ -64,8 +145,11 @@ class DiscoveryResult(BaseModel):
     run_id: str
     sort_resolution: SortResolution
     total_products_detected: int
+    cutoff_c: int | None = None
+    duplicates_removed: int = 0
+    skips_count: int = 0
     pages_fetched: int
-    traversal_mode: Literal["page_jump", "full_scan", "shopify_json"]
+    traversal_mode: Literal["full_list", "page_jump", "full_scan", "shopify_json"]
     sampled_count: int
     rejected_count: int
     filter_facets_count: int

@@ -6,15 +6,15 @@
   <title>Dark Data Solutions · Scraping Console</title>
   <style>
     :root {
-      --navy: #1e3a8a;
-      --blue: #2563eb;
-      --blue-soft: #eff6ff;
-      --ink: #0f172a;
-      --muted: #64748b;
-      --line: #e2e8f0;
-      --bg: #f8fafc;
+      --navy: #9a3412;
+      --blue: #ea580c;
+      --blue-soft: #fff7ed;
+      --ink: #1c1917;
+      --muted: #57534e;
+      --line: #e7e5e4;
+      --bg: #faf7f2;
       --card: #ffffff;
-      --green: #16a34a;
+      --green: #15803d;
       --green-soft: #dcfce7;
       --amber: #d97706;
       --amber-soft: #fef3c7;
@@ -28,39 +28,40 @@
       color: var(--ink);
       font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
     }
-    .wrap { max-width: 1260px; margin: 20px auto; padding: 0 18px 40px; }
+    .wrap { max-width: 1280px; margin: 20px auto; padding: 0 18px 40px; }
 
     /* Header */
     .header {
-      background: var(--navy);
+      background: linear-gradient(135deg, #9a3412 0%, #c2410c 48%, #ea580c 100%);
       color: #fff;
-      border-radius: 10px;
+      border-radius: 12px;
       padding: 18px 22px;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 14px;
+      box-shadow: 0 10px 26px rgba(154, 52, 18, 0.16);
     }
     .header h1 { margin: 0; font-size: 18px; letter-spacing: -0.01em; }
-    .header p { margin: 3px 0 0; font-size: 12.5px; color: #c7d2fe; }
-    .header-right { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+    .header p { margin: 3px 0 0; font-size: 12.5px; color: #ffedd5; }
+    .header-right { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
     .health-pill {
       display: inline-flex;
       align-items: center;
       gap: 7px;
       padding: 5px 11px;
       border-radius: 999px;
-      background: rgba(255, 255, 255, 0.12);
+      background: rgba(255, 255, 255, 0.14);
       font-size: 12px;
-      color: #e0e7ff;
+      color: #fff7ed;
     }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #d6d3d1; }
     .dot.ok { background: #4ade80; }
-    .dot.err { background: #f87171; }
+    .dot.err { background: #fca5a5; }
     .tabs {
       display: inline-flex;
-      background: rgba(15, 23, 42, 0.28);
+      background: rgba(28, 25, 23, 0.25);
       border-radius: 8px;
       padding: 3px;
       gap: 2px;
@@ -68,7 +69,7 @@
     .tabs button {
       border: 0;
       background: none;
-      color: #dbeafe;
+      color: #ffedd5;
       font: inherit;
       font-size: 13px;
       padding: 6px 14px;
@@ -78,7 +79,7 @@
     .tabs button.active {
       background: #fff;
       color: var(--navy);
-      font-weight: 600;
+      font-weight: 700;
     }
 
     .view { display: none; margin-top: 18px; }
@@ -118,7 +119,7 @@
       color: var(--ink);
       width: 100%;
     }
-    input:focus, select:focus { outline: 2px solid #93c5fd; border-color: var(--blue); }
+    input:focus, select:focus { outline: 2px solid #fdba74; border-color: var(--blue); }
     .btn {
       font: inherit;
       font-size: 13px;
@@ -134,7 +135,7 @@
       text-decoration: none;
     }
     .btn-primary { background: var(--blue); color: #fff; }
-    .btn-primary:hover { background: #1d4ed8; }
+    .btn-primary:hover { background: var(--navy); }
     .btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
     .btn-outline { background: #fff; color: var(--ink); border-color: #cbd5e1; }
     .btn-outline:hover { background: #f1f5f9; }
@@ -413,6 +414,10 @@
                 <input id="inp-limit" type="number" min="1" max="25" placeholder="All (~25)" />
               </label>
               <label class="field">
+                Core Product Types (Rule 5c, optional)
+                <input id="inp-core-types" type="text" placeholder="e.g. Boots, Wellies" />
+              </label>
+              <label class="field">
                 Expected Text (optional)
                 <input id="inp-expected" type="text" placeholder="e.g. Add to bag" />
               </label>
@@ -468,9 +473,12 @@
             <select id="rerun-rules-select" style="width:auto;padding:6px 10px;font-size:12px"></select>
             <button id="rerun-extract-btn" type="button" class="btn btn-outline btn-sm">Re-run Extract</button>
             <button id="synthesize-rules-btn" type="button" class="btn btn-outline btn-sm">AI Synthesize Rules</button>
-            <a id="dl-csv" class="btn btn-primary btn-sm" href="#">Download CSV</a>
+            <button id="open-phase2-btn" type="button" class="btn btn-primary btn-sm">Open Phase 2 Dashboard</button>
+            <a id="dl-csv" class="btn btn-outline btn-sm" href="#">Download CSV</a>
             <a id="dl-jsonl" class="btn btn-outline btn-sm" href="#">JSONL</a>
             <a id="dl-urls" class="btn btn-outline btn-sm" href="#">pdp_urls.txt</a>
+            <a id="dl-audit" class="btn btn-outline btn-sm" href="#">Audit JSON</a>
+            <a id="dl-full-list" class="btn btn-outline btn-sm" href="#">Full List</a>
             <a id="dl-qa" class="btn btn-outline btn-sm" href="#">QA JSON</a>
           </div>
         </div>
@@ -529,33 +537,58 @@
     <!-- TAB 3: DASHBOARD (PHASE 2) -->
     <section id="view-dashboard" class="view">
       <div class="card">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+        <div class="toolbar">
           <div>
-            <h2 class="card-title">Generic Dark Data Dashboard · Phase 2 (Coming Next)</h2>
+            <h2 class="card-title">Dark Data Intelligence Dashboard &middot; Phase 2</h2>
             <p class="sub" style="margin-bottom:0">
-              Once Phase 2 LLM enrichment &amp; search auditing are wired in, this tab will render the interactive 4-tab executive dashboard directly from any completed run.
+              Dynamic attribute schema discovery, BEFORE/AFTER product audit, Search Discovery simulation, 4 Excel workbooks &amp; Brand Approval exports.
             </p>
           </div>
           <span class="badge b-running" id="dash-active-run">No run selected</span>
         </div>
-        <div class="phase2-grid">
-          <div class="phase2-box">
-            <h4>1. Executive Summary</h4>
-            <p>KPI scorecards, Today vs. After Enrichment attribute bars, and LLM-synthesized key catalog findings.</p>
+
+        <div style="display:grid;grid-template-columns:1.5fr 1fr auto;gap:12px;align-items:end;margin-top:8px">
+          <label class="field">
+            Target Scrape Run
+            <select id="dash-run-select"></select>
+          </label>
+          <label class="field">
+            Search Audit Mode
+            <select id="dash-search-mode">
+              <option value="simulated">Simulated Benchmark (Fast · Works 100% Sites)</option>
+              <option value="live">Live Site Search + Simulator Fallback</option>
+            </select>
+          </label>
+          <button id="run-phase2-btn" type="button" class="btn btn-primary">Run Phase 2 Analysis</button>
+        </div>
+
+        <div id="dash-error" class="alert alert-err" style="display:none;margin-top:12px"></div>
+        <div id="dash-console-wrap" style="display:none;margin-top:12px">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+            <b style="font-size:12.5px;color:var(--navy)">Phase 2 Progress</b>
+            <span id="dash-job-badge" class="badge b-pending">queued</span>
           </div>
-          <div class="phase2-box">
-            <h4>2. Data Coverage &amp; Issues</h4>
-            <p>Filterable vs. On-page vs. Missing breakdown by segment &amp; product type, plus flagged contradictions.</p>
-          </div>
-          <div class="phase2-box">
-            <h4>3. Search Discovery Audit</h4>
-            <p>Live shopper query grading (Match / Not confirmed / Wrong) and simulated post-enrichment findability lift.</p>
-          </div>
-          <div class="phase2-box">
-            <h4>4. Product Detail Simulator</h4>
-            <p>Side-by-side Before vs. After PDP view, simulated shopper filter panel, and Brand Approval export queue.</p>
+          <div id="dash-console" class="console" style="max-height:170px"></div>
+        </div>
+
+        <div id="dash-exports" style="display:none;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between">
+            <span style="font-size:12px;font-weight:700;color:var(--navy)">Phase 2 Exports:</span>
+            <div style="display:flex;flex-wrap:wrap;gap:6px">
+              <a id="dl-dash-html" class="btn btn-primary btn-sm" href="#">Standalone HTML</a>
+              <a id="dl-nba-csv" class="btn btn-outline btn-sm" href="#">Brand Approval CSV</a>
+              <a id="dl-wb1" class="btn btn-outline btn-sm" href="#">1 BEFORE Audit .xlsx</a>
+              <a id="dl-wb2" class="btn btn-outline btn-sm" href="#">2 BEFORE Search .xlsx</a>
+              <a id="dl-wb3" class="btn btn-outline btn-sm" href="#">3 AFTER Enriched .xlsx</a>
+              <a id="dl-wb4" class="btn btn-outline btn-sm" href="#">4 AFTER Search .xlsx</a>
+              <a id="dl-dash-json" class="btn btn-outline btn-sm" href="#">dashboard_data.json</a>
+            </div>
           </div>
         </div>
+      </div>
+
+      <div id="dash-frame-card" class="card" style="display:none;padding:0;overflow:hidden">
+        <iframe id="dash-frame" title="Phase 2 Dark Data Dashboard" style="width:100%;height:960px;border:0;display:block;background:#faf7f2"></iframe>
       </div>
     </section>
   </div>
@@ -589,6 +622,12 @@
       document.querySelectorAll("#main-tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
       document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + name));
       if (name === "history") loadRunsList();
+      if (name === "dashboard") {
+        loadRunsList().then(() => {
+          const rid = document.getElementById("dash-run-select").value;
+          if (rid) loadPhase2Dashboard(rid);
+        });
+      }
     }
     document.querySelectorAll("#main-tabs button").forEach((btn) => {
       btn.addEventListener("click", () => showTab(btn.dataset.tab));
@@ -655,11 +694,24 @@
       } catch {}
     }
 
+    let savedRunsCache = [];
     async function loadRunsList() {
       try {
         const data = await fetchJson("/api/runs");
         const runs = data.runs || [];
+        savedRunsCache = runs;
         document.getElementById("runs-count").textContent = String(runs.length);
+
+        const dashSel = document.getElementById("dash-run-select");
+        const prevVal = dashSel.value || (activeRunData && activeRunData.run_id) || "";
+        const validRuns = runs.filter((r) => r.extracted_count > 0);
+        dashSel.innerHTML = validRuns.length
+          ? validRuns.map((r) => `<option value="${esc(r.run_id)}">${esc(r.run_id)} (${r.extracted_count} products${r.has_dashboard ? " · Dashboard Ready" : ""})</option>`).join("")
+          : '<option value="">No extracted runs yet</option>';
+        if (prevVal && validRuns.some((r) => r.run_id === prevVal)) {
+          dashSel.value = prevVal;
+        }
+
         const tbl = document.getElementById("runs-table");
         if (!runs.length) {
           tbl.innerHTML = '<tr><td class="sub">No saved runs found yet. Start a scrape in the Run Scraper tab.</td></tr>';
@@ -674,7 +726,10 @@
               <td>${r.fetched_count}</td>
               <td>${r.extracted_count}</td>
               <td style="font-size:12px;color:var(--muted)">${esc((r.updated_at || "").slice(0, 19).replace("T", " "))}</td>
-              <td><button class="btn btn-outline btn-sm" onclick="openRun('${esc(r.run_id)}')">Open Output</button></td>
+              <td style="white-space:nowrap">
+                <button class="btn btn-outline btn-sm" onclick="openRun('${esc(r.run_id)}')">Open Output</button>
+                ${r.extracted_count > 0 ? `<button class="btn btn-primary btn-sm" onclick="openPhase2ForRun('${esc(r.run_id)}')">${r.has_dashboard ? "View Dashboard" : "Analyze (Phase 2)"}</button>` : ""}
+              </td>
             </tr>
           `).join("");
       } catch {}
@@ -687,6 +742,40 @@
       document.getElementById("output-card").scrollIntoView({ behavior: "smooth", block: "start" });
     }
     window.openRun = openRun;
+
+    async function loadPhase2Dashboard(runId) {
+      if (!runId) return;
+      document.getElementById("dash-active-run").textContent = `Selected: ${runId}`;
+      const runInfo = savedRunsCache.find((r) => r.run_id === runId);
+      const frameCard = document.getElementById("dash-frame-card");
+      const exportsEl = document.getElementById("dash-exports");
+      const frame = document.getElementById("dash-frame");
+      if (runInfo && runInfo.has_dashboard) {
+        const encId = encodeURIComponent(runId);
+        document.getElementById("dl-dash-html").href = `/api/runs/${encId}/dashboard.html?download=1`;
+        document.getElementById("dl-nba-csv").href = `/api/runs/${encId}/download/brand_approval_queue.csv`;
+        document.getElementById("dl-wb1").href = `/api/runs/${encId}/download/workbooks/1_BEFORE_Product_Audit.xlsx`;
+        document.getElementById("dl-wb2").href = `/api/runs/${encId}/download/workbooks/2_BEFORE_Search_Audit.xlsx`;
+        document.getElementById("dl-wb3").href = `/api/runs/${encId}/download/workbooks/3_AFTER_Enriched.xlsx`;
+        document.getElementById("dl-wb4").href = `/api/runs/${encId}/download/workbooks/4_AFTER_Search_Simulated.xlsx`;
+        document.getElementById("dl-dash-json").href = `/api/runs/${encId}/download/dashboard_data.json`;
+        exportsEl.style.display = "";
+        frameCard.style.display = "";
+        frame.src = `/api/runs/${encId}/dashboard.html?t=${Date.now()}`;
+      } else {
+        exportsEl.style.display = "none";
+        frameCard.style.display = "none";
+        frame.src = "about:blank";
+      }
+    }
+
+    function openPhase2ForRun(runId) {
+      const dashSel = document.getElementById("dash-run-select");
+      if (dashSel) dashSel.value = runId;
+      showTab("dashboard");
+      loadPhase2Dashboard(runId);
+    }
+    window.openPhase2ForRun = openPhase2ForRun;
 
     const DEFAULT_STAGE_META = {
       discover: "Auto-sort, Page-1 filters & stratified sampling",
@@ -768,6 +857,8 @@
       document.getElementById("dl-csv").href = `${baseDl}/extracted_products.csv`;
       document.getElementById("dl-jsonl").href = `${baseDl}/extracted_products.jsonl`;
       document.getElementById("dl-urls").href = `${baseDl}/pdp_urls.txt`;
+      document.getElementById("dl-audit").href = `${baseDl}/sampling_audit.json`;
+      document.getElementById("dl-full-list").href = `${baseDl}/category_full_list.json`;
       document.getElementById("dl-qa").href = `${baseDl}/extraction_qa_report.json`;
 
       const catalogN = disc.total_products_detected || (detail.sampled_meta[0] && detail.sampled_meta[0].total_catalog_products) || "—";
@@ -987,6 +1078,7 @@
           run_id: document.getElementById("inp-run-id").value.trim() || null,
           concurrency: Number(document.getElementById("inp-concurrency").value || 2),
           limit: document.getElementById("inp-limit").value ? Number(document.getElementById("inp-limit").value) : null,
+          core_product_types: document.getElementById("inp-core-types").value.trim(),
           expected_text: document.getElementById("inp-expected").value.trim() || null,
         };
         const started = await fetchJson("/api/runs", {
@@ -1013,6 +1105,67 @@
         };
         await poll();
         activeJobTimer = setInterval(poll, 1000);
+      } catch (err) {
+        btn.disabled = false;
+        errBox.textContent = err.message;
+        errBox.style.display = "";
+      }
+    });
+
+    let phase2Timer = null;
+    document.getElementById("dash-run-select").addEventListener("change", (e) => loadPhase2Dashboard(e.target.value));
+    document.getElementById("open-phase2-btn").addEventListener("click", () => {
+      if (activeRunData) openPhase2ForRun(activeRunData.run_id);
+    });
+    document.getElementById("run-phase2-btn").addEventListener("click", async () => {
+      const runId = document.getElementById("dash-run-select").value;
+      const errBox = document.getElementById("dash-error");
+      errBox.style.display = "none";
+      if (!runId) {
+        errBox.textContent = "Please select a completed run with extracted products first.";
+        errBox.style.display = "";
+        return;
+      }
+      const btn = document.getElementById("run-phase2-btn");
+      btn.disabled = true;
+      const searchMode = document.getElementById("dash-search-mode").value;
+      const wrap = document.getElementById("dash-console-wrap");
+      const badge = document.getElementById("dash-job-badge");
+      const con = document.getElementById("dash-console");
+      wrap.style.display = "";
+      con.innerHTML = "";
+
+      try {
+        const started = await fetchJson(`/api/runs/${encodeURIComponent(runId)}/analyze`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ search_mode: searchMode, generate_workbooks: true }),
+        });
+        if (phase2Timer) clearInterval(phase2Timer);
+        const pollPhase2 = async () => {
+          const job = await fetchJson(`/api/jobs/${encodeURIComponent(started.job_id)}`);
+          badge.textContent = job.status;
+          badge.className = "badge " + (job.status === "completed" ? "b-done" : job.status === "failed" ? "b-failed" : "b-running");
+          con.innerHTML = (job.logs || []).map((l) => {
+            const cls = l.level === "error" ? "log-err" : l.level === "warn" ? "log-warn" : "";
+            return `<div class="log-line"><span class="log-ts">[${esc((l.ts || "").slice(11, 19))}]</span> <span class="log-st">[${esc(l.stage)}]</span> <span class="${cls}">${esc(l.message)}</span></div>`;
+          }).join("");
+          con.scrollTop = con.scrollHeight;
+          if (job.status === "completed") {
+            clearInterval(phase2Timer);
+            btn.disabled = false;
+            await loadRunsList();
+            document.getElementById("dash-run-select").value = runId;
+            await loadPhase2Dashboard(runId);
+          } else if (job.status === "failed") {
+            clearInterval(phase2Timer);
+            btn.disabled = false;
+            errBox.textContent = job.error || "Phase 2 analysis failed. Check logs above.";
+            errBox.style.display = "";
+          }
+        };
+        await pollPhase2();
+        phase2Timer = setInterval(pollPhase2, 1000);
       } catch (err) {
         btn.disabled = false;
         errBox.textContent = err.message;

@@ -74,11 +74,35 @@ class DiscoverySettings(BaseModel):
     best_seller_ratio: float = 0.20
     best_seller_count: int = 10
     long_tail_count: int = 15
-    max_pages: int = 50
+    full_list_capture: bool = True
+    max_pages: int = 150
     page_jump_threshold: int = 100
     collapse_variants: bool = True
     allow_cross_locale: bool = False
     shopify_json_fallback: bool = True
+    core_product_types: list[str] = Field(default_factory=list)
+    max_per_brand: int = 3
+    brand_subline_suffixes: list[str] = Field(
+        default_factory=lambda: [
+            "extra wide fit",
+            "wide fit",
+            "narrow fit",
+            "plus size",
+            "big & tall",
+            "big and tall",
+            "slim fit",
+            "curve",
+            "plus",
+            "petite",
+            "tall",
+            "maternity",
+            "regular",
+        ]
+    )
+    enforce_page_load_check: bool = True
+    page_fetch_retries: int = 2
+    page_retry_backoff_seconds: float = 2.0
+    max_consecutive_page_failures: int = 2
     sort_query_keys: list[str] = Field(
         default_factory=lambda: [
             "sort",
@@ -204,10 +228,11 @@ def _env_bool(key: str, default: bool) -> bool:
 
 
 class LLMConfig(BaseModel):
-    """OpenAI API settings for Layer 2 per-domain rule synthesis (loaded from .env)."""
+    """OpenAI API settings for Layer 2 rule synthesis & Phase 2 analysis (loaded from .env)."""
 
     api_key: str | None = None
     model: str = "gpt-5.6-luna"
+    phase2_model: str | None = None
     reasoning_effort: str = "medium"
     base_url: str = "https://api.openai.com/v1"
     auto_synthesize: bool = True
@@ -224,6 +249,10 @@ class LLMConfig(BaseModel):
             env_model = (os.environ.get("OPENAI_MODEL") or "").strip()
             if env_model:
                 self.model = env_model
+        if self.phase2_model is None:
+            env_p2 = (os.environ.get("PHASE2_MODEL") or "").strip()
+            if env_p2:
+                self.phase2_model = env_p2
         if self.reasoning_effort == "medium":
             env_eff = (os.environ.get("OPENAI_REASONING_EFFORT") or "").strip()
             if env_eff:
@@ -240,6 +269,10 @@ class LLMConfig(BaseModel):
     @property
     def configured(self) -> bool:
         return bool(self.api_key)
+
+    @property
+    def effective_phase2_model(self) -> str:
+        return self.phase2_model or self.model
 
 
 class RunContext:
@@ -259,6 +292,14 @@ class RunContext:
     @property
     def pdp_urls_path(self) -> Path:
         return self.run_dir / "pdp_urls.txt"
+
+    @property
+    def category_full_list_path(self) -> Path:
+        return self.run_dir / "category_full_list.json"
+
+    @property
+    def sampling_audit_path(self) -> Path:
+        return self.run_dir / "sampling_audit.json"
 
     @property
     def sampled_meta_path(self) -> Path:
@@ -295,3 +336,19 @@ class RunContext:
     @property
     def run_summary_path(self) -> Path:
         return self.run_dir / "run_summary.json"
+
+    @property
+    def dashboard_data_path(self) -> Path:
+        return self.run_dir / "dashboard_data.json"
+
+    @property
+    def dashboard_html_path(self) -> Path:
+        return self.run_dir / "dark_data_dashboard.html"
+
+    @property
+    def brand_approval_csv_path(self) -> Path:
+        return self.run_dir / "brand_approval_queue.csv"
+
+    @property
+    def workbooks_dir(self) -> Path:
+        return self.run_dir / "workbooks"

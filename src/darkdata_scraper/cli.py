@@ -29,6 +29,7 @@ from darkdata_scraper.models import RunSummary
 from darkdata_scraper.orchestrator.batch_runner import load_urls_from_txt, run_batch_fetch
 from darkdata_scraper.orchestrator.client import OrchestratorClient
 from darkdata_scraper.orchestrator.mock_client import MockOrchestratorClient
+from darkdata_scraper.phase2.pipeline import run_phase2_analysis
 
 app = typer.Typer(help="Dark Data Solutions Phase 1 Scraping & Extraction CLI")
 console = Console()
@@ -61,6 +62,13 @@ def _build_fetch_client(
     return OrchestratorClient(orch_cfg)
 
 
+def _parse_core_types(raw: str | None) -> list[str] | None:
+    if raw is None:
+        return None
+    parts = [p.strip() for p in raw.split(",") if p.strip()]
+    return parts
+
+
 @app.command()
 def discover(
     url: str = typer.Argument(..., help="Target e-commerce listing or category URL"),
@@ -71,11 +79,17 @@ def discover(
     site_config: Optional[Path] = typer.Option(None, "--site-config", help="Override site YAML"),
     fixtures_dir: Optional[Path] = typer.Option(None, "--fixtures-dir", help="Mock fixtures dir"),
     max_pages: Optional[int] = typer.Option(None, "--max-pages", help="Override max pages cap"),
+    core_types: Optional[str] = typer.Option(
+        None, "--core-types", help="Comma-separated core product types (e.g. 'Boots,Wellies')"
+    ),
+    from_full_list: Optional[Path] = typer.Option(
+        None, "--from-full-list", help="Reuse an existing category_full_list.json without re-crawling"
+    ),
     expected_text: Optional[str] = typer.Option(
         None, "--expected-text", help="Optional text required on listing pages"
     ),
 ) -> None:
-    """Stage 1: Resolve sort, capture Page-1 filters, and sample ~25 PDP URLs."""
+    """Stage 1: Resolve sort, save full list, dedup by Product ID, run eligibility checks & sample 25 PDPs."""
     run_ctx = RunContext(run_id=run_id)
     profile = load_site_profile(site_config)
     if max_pages is not None:
@@ -83,7 +97,17 @@ def discover(
 
     orch_cfg = OrchestratorConfig()
     fetcher = _build_listing_fetcher(mode, run_ctx.run_id, orch_cfg, fixtures_dir)
-    result = discover_pdp_links(url, run_ctx, fetcher, profile, expected_text=expected_text)
+    verifier = _build_fetch_client(mode, orch_cfg, fixtures_dir) if mode in {"live", "mock"} else None
+    result = discover_pdp_links(
+        url,
+        run_ctx,
+        fetcher,
+        profile,
+        expected_text=expected_text,
+        core_product_types=_parse_core_types(core_types),
+        pdp_verifier_client=verifier,
+        from_full_list=from_full_list,
+    )
 
     table = Table(title=f"Stage 1 Discovery ({run_ctx.run_id})")
     table.add_column("Metric", style="cyan")
@@ -91,8 +115,10 @@ def discover(
     table.add_row("Resolved URL", result.sort_resolution.resolved_url)
     table.add_row("Sort Source", result.sort_resolution.sort_source)
     table.add_row("Traversal Mode", result.traversal_mode)
-    table.add_row("Total Catalog Products", str(result.total_products_detected))
+    table.add_row("Unique Catalog N (C)", f"{result.total_products_detected} (C={result.cutoff_c if result.cutoff_c is not None else '-'})")
+    table.add_row("ID Duplicates Removed", str(result.duplicates_removed))
     table.add_row("Sampled PDP URLs", str(result.sampled_count))
+    table.add_row("Eligibility Skips Logged", str(result.skips_count))
     table.add_row("Page-1 Filter Facets", str(result.filter_facets_count))
     table.add_row("Rejected Links", str(result.rejected_count))
     table.add_row("Output File", str(run_ctx.pdp_urls_path))
@@ -200,20 +226,37 @@ def run(
     site_config: Optional[Path] = typer.Option(None, "--site-config"),
     rules: Optional[Path] = typer.Option(None, "--rules"),
     fixtures_dir: Optional[Path] = typer.Option(None, "--fixtures-dir"),
+    max_pages: Optional[int] = typer.Option(None, "--max-pages", help="Override max listing pages cap"),
+    core_types: Optional[str] = typer.Option(
+        None, "--core-types", help="Comma-separated core product types (e.g. 'Boots,Wellies')"
+    ),
+    from_full_list: Optional[Path] = typer.Option(
+        None, "--from-full-list", help="Reuse an existing category_full_list.json without re-crawling"
+    ),
     expected_text: Optional[str] = typer.Option(None, "--expected-text"),
     resume: bool = typer.Option(False, "--resume"),
     auto_synthesize: bool = typer.Option(
         True, "--auto-synthesize/--no-auto-synthesize", help="Auto-synthesize site rules via LLM when gaps exist"
     ),
 ) -> None:
-    """Run Phase 1 end-to-end: discover (~25 PDPs) -> fetch (Orchestrator) -> extract (offline)."""
+    """Run Phase 1 end-to-end: discover (~25 eligible PDPs) -> fetch (Orchestrator) -> extract (offline)."""
     run_ctx = RunContext(run_id=run_id)
     profile = load_site_profile(site_config)
+    if max_pages is not None:
+        profile.discovery.max_pages = max_pages
     orch_cfg = OrchestratorConfig(concurrency=concurrency)
 
     listing_fetcher = _build_listing_fetcher(mode, run_ctx.run_id, orch_cfg, fixtures_dir)
+    fetch_client = _build_fetch_client(mode, orch_cfg, fixtures_dir)
     discovery_res = discover_pdp_links(
-        url, run_ctx, listing_fetcher, profile, expected_text=expected_text
+        url,
+        run_ctx,
+        listing_fetcher,
+        profile,
+        expected_text=expected_text,
+        core_product_types=_parse_core_types(core_types),
+        pdp_verifier_client=fetch_client,
+        from_full_list=from_full_list,
     )
     if discovery_res.sampled_count == 0:
         console.print(
@@ -223,13 +266,12 @@ def run(
         raise typer.Exit(code=1)
 
     pdp_urls = load_urls_from_txt(run_ctx.pdp_urls_path)
-    fetch_client = _build_fetch_client(mode, orch_cfg, fixtures_dir)
     fetch_summary = run_batch_fetch(
         pdp_urls,
         run_ctx,
         fetch_client,
         orch_cfg,
-        resume=resume,
+        resume=resume or run_ctx.fetch_manifest_path.exists(),
     )
 
     llm_cfg = LLMConfig()
@@ -258,6 +300,42 @@ def run(
         f"{discovery_res.sampled_count} sampled, {fetch_summary.succeeded} fetched, "
         f"{qa_report.total_pages} extracted. Artifacts: {run_ctx.run_dir}"
     )
+
+
+@app.command()
+def analyze(
+    run_dir: Path = typer.Option(..., "--run-dir", help="Completed Phase 1 run directory"),
+    search_mode: Literal["simulated", "live"] = typer.Option(
+        "simulated", "--search-mode", help="Search audit mode: simulated (offline benchmark) or live"
+    ),
+    workbooks: bool = typer.Option(
+        True, "--workbooks/--no-workbooks", help="Export the 4 formula-driven Excel workbooks"
+    ),
+) -> None:
+    """Phase 2: Dynamic schema discovery, audit/enrichment, search simulation & dashboard export."""
+    run_ctx = RunContext(run_id=run_dir.name, runs_root=run_dir.parent)
+    dataset = run_phase2_analysis(
+        run_ctx,
+        search_mode=search_mode,
+        generate_workbooks=workbooks,
+        on_event=lambda msg: console.print(f"[cyan][phase2][/cyan] {msg}"),
+    )
+    m = dataset.summary_metrics
+    k1 = m["kpi1"]
+    se = m["search"]["all"]
+    lift = m["pilot_lift"]
+
+    table = Table(title=f"Phase 2 Dark Data Intelligence ({dataset.meta.retailer_name} · {dataset.meta.category_name})")
+    table.add_column("Metric", style="dark_orange")
+    table.add_column("Value", style="bold")
+    table.add_row("Decision Attributes Filterable", f"{k1['today_pct']}% -> {k1['after_pct']}%")
+    table.add_row("Search Not Matching (Top 10)", f"{se['not_matching_pct']}% ({dataset.meta.search_mode})")
+    table.add_row("Pilot Search Lift", f"{lift['found_today']} -> {lift['found_after']} of {lift['total_pairs']}")
+    table.add_row("Issues / Brand Approval Queue", f"{m['issues_total']} issues · {len(dataset.brand_approval_queue)} approvals")
+    table.add_row("Standalone Dashboard", str(run_ctx.dashboard_html_path))
+    if workbooks:
+        table.add_row("Excel Workbooks Dir", str(run_ctx.workbooks_dir))
+    console.print(table)
 
 
 @app.command()

@@ -1,0 +1,269 @@
+"""Tests for Rules 1-6: full-list capture, ID dedup, eligibility checks 5a-5e, and audit log."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from darkdata_scraper.config import DiscoverySettings, OrchestratorConfig, RunContext, SiteProfile
+from darkdata_scraper.discovery.eligibility import (
+    build_known_brands_index,
+    canonicalize_brand,
+    matches_core_product_type,
+    normalize_style_key,
+)
+from darkdata_scraper.discovery.link_extractor import discover_pdp_links
+from darkdata_scraper.discovery.page_fetcher import PageResponse
+from darkdata_scraper.discovery.pdp_classifier import extract_product_id
+from darkdata_scraper.discovery.sort_resolver import resolve_sorted_url
+from darkdata_scraper.models import FetchResult, OrchestratorHealth, SamplingAuditReport
+from darkdata_scraper.orchestrator.batch_runner import run_batch_fetch
+
+
+def test_rule1_sort_priority_excludes_featured():
+    settings = DiscoverySettings()
+    html_featured_only = '<select name="sort"><option value="featured">Featured</option></select>'
+    res = resolve_sorted_url("https://store.example.com/boots", html_featured_only, settings)
+    assert res.sort_source == "default_order"
+
+    html_pop_vs_best = (
+        '<select name="sort">'
+        '<option value="popular">Popularity</option>'
+        '<option value="best_sellers">Best Seller</option>'
+        "</select>"
+    )
+    res2 = resolve_sorted_url("https://store.example.com/boots", html_pop_vs_best, settings)
+    assert res2.sort_source == "auto_detected"
+    assert "best_sellers" in res2.resolved_url
+
+
+def test_rule5a_brand_sublines_and_dynamic_prefix_collapse():
+    suffixes = DiscoverySettings().brand_subline_suffixes
+    known = build_known_brands_index(
+        ["New Look", "New Look Wide Fit", "VogueLine", "VogueLine Curve", "VogueLine Petite", "VogueLine Design"],
+        suffixes,
+    )
+    assert canonicalize_brand("New Look Wide Fit", known, suffixes) == "new look"
+    assert canonicalize_brand("VogueLine Curve", known, suffixes) == "vogueline"
+    assert canonicalize_brand("VogueLine Petite", known, suffixes) == "vogueline"
+    assert canonicalize_brand("VogueLine Design", known, suffixes) == "vogueline"
+
+
+def test_rule5b_style_key_strips_colours_and_rule5c_core_types():
+    k1 = normalize_style_key("Alma real leather flat ankle boots in black", "https://ex.com/prd/1", "asos", {"oatmeal"})
+    k2 = normalize_style_key("Alma real leather flat ankle boots in dark brown", "https://ex.com/prd/2", "asos", {"oatmeal"})
+    k3 = normalize_style_key("Alma real leather flat ankle boots in oatmeal", "https://ex.com/prd/3", "asos", {"oatmeal"})
+    k4 = normalize_style_key("Chelsea flat ankle boots in black", "https://ex.com/prd/4", "asos", {"oatmeal"})
+    assert k1 == k2 == k3
+    assert k1 != k4
+
+    assert matches_core_product_type(["Leather ankle boots", "Women > Shoes > Boots"], ["Boots", "Wellies"])
+    assert matches_core_product_type(["Rain wellies in olive", "Wellingtons"], ["Boots", "Wellies"])
+    assert not matches_core_product_type(["Leather ankle boot protector spray", "Care"], ["Boots", "Wellies"])
+    assert not matches_core_product_type(["Satin ballet flats in pink", "Shoes"], ["Boots", "Wellies"])
+    # Blank core types -> Rule 5c skipped
+    assert matches_core_product_type(["Leather protector spray"], [])
+
+
+def test_extract_product_id_generic_patterns():
+    assert extract_product_id("https://www.retailer.com/brand/leather-boot/prd/210907050") == "210907050"
+    assert extract_product_id("https://www.simons.ca/en/coats/wool--11843-218785") == "11843-218785"
+    assert extract_product_id("https://www.shop.com/products/jacket-1") == "jacket-1"
+
+
+def test_full_list_rules_1_to_6_skips_and_zero_double_fetch(tmp_path: Path):
+    base_url = "https://store.example.com/en-gb/women/boots/cat?cid=1"
+    sorted_url = "https://store.example.com/en-gb/women/boots/cat?cid=1&sort=best_seller"
+
+    # Construct 35 raw cards across 2 pages:
+    # - Rank 1 (target #1): triggers 5d_sponsored (excluded before organic ranks)
+    # - Organic #1: pid=1001, BrandA leather ankle boot in black (has swatch linking pid=1002!)
+    # - Organic #2: pid=1002, BrandA leather ankle boot in brown (skipped at target -> 5b_duplicate_style)
+    # - Duplicate pid=1001 on page 2 -> Rule 3 removes 1 ID duplicate keeping rank #1
+    # - 3 picks max per BrandB -> 4th BrandB skipped with 5a_brand_cap
+    # - Non-core "Suede protector spray" -> skipped with 5c_non_core_product_type
+    # - Dead/404 pid=1004, wrong country /en-us/ redirect pid=1005, discontinued pid=1006, category redirect pid=1007 -> 5e_page_load
+    p1_cards = [
+        '<article class="sponsored" data-sponsored="true"><span>Sponsored</span><a href="/en-gb/branda/ad-boot/prd/9990"><span class="brand">BrandA</span><h2>Sponsored Boot</h2><span>£99.00</span></a></article>',
+    ]
+    raw_defs = []
+    # 30 distinct organic products across unique brands (with intentional Rule 5 traps early in each segment)
+    # Slot 1 target rank = 1 -> pid 1001 is picked
+    # Use N=80 organic items so C=16 (Best seller ranks 1..16, Long tail ranks 17..80):
+    # Enough room inside 1..16 for 5 intentional Rule 5 traps plus >=10 eligible Best Sellers.
+    pdp_htmls: dict[str, tuple[str, int | None, str]] = {}
+    brands_cycle = ["BrandC", "BrandD", "BrandE", "BrandF", "BrandG", "BrandH", "BrandI", "BrandJ", "BrandK", "BrandL"]
+
+    def _valid_pdp_html(pid: int, brand: str, title: str, extra: str = "") -> str:
+        return (
+            f"<html><head><title>{title} | Store</title>"
+            f'<script type="application/ld+json">{{"@type":"Product","name":"{title}","brand":{{"@type":"Brand","name":"{brand}"}},"category":"Boots","description":"Waterproof leather boots for all weather."}}</script>'
+            f"</head><body><main><h1>{title}</h1><p>Durable weather-ready boots.</p>{extra}</main></body></html>"
+        )
+
+    items_spec = []
+    for r in range(1, 81):
+        pid = 1000 + r
+        if r == 1:
+            brand, title = "BrandA", f"Alma chelsea boots in black"
+            url = f"https://store.example.com/en-gb/branda/alma-boots-black/prd/{pid}"
+            extra = '<div class="swatch"><a href="/en-gb/branda/alma-boots-brown/prd/1002">Brown</a></div>'
+            pdp_htmls[url] = (_valid_pdp_html(pid, brand, title, extra), 200, url)
+        elif r == 2:
+            brand, title = "BrandA Wide Fit", "Alma chelsea boots in brown"
+            url = f"https://store.example.com/en-gb/branda/alma-boots-brown/prd/{pid}"
+            pdp_htmls[url] = (_valid_pdp_html(pid, brand, title), 200, url)
+        elif r == 3:
+            brand, title = "BrandB", "Leather boot protector spray"
+            url = f"https://store.example.com/en-gb/brandb/protector-spray/prd/{pid}"
+            pdp_htmls[url] = (_valid_pdp_html(pid, brand, title), 200, url)
+        elif r == 4:
+            brand, title = "BrandB", "Missing ankle boots"
+            url = f"https://store.example.com/en-gb/brandb/missing-boots/prd/{pid}"
+            pdp_htmls[url] = ("", 404, url)
+        elif r == 5:
+            brand, title = "BrandB", "US redirect wellies"
+            url = f"https://store.example.com/en-gb/brandb/us-wellies/prd/{pid}"
+            us_url = f"https://store.example.com/en-us/brandb/us-wellies/prd/{pid}"
+            pdp_htmls[url] = (_valid_pdp_html(pid, brand, title), 200, us_url)
+        elif r == 6:
+            brand, title = "BrandB", "Discontinued chelsea boots"
+            url = f"https://store.example.com/en-gb/brandb/discontinued-boots/prd/{pid}"
+            pdp_htmls[url] = ("<html><head><title>Not Found</title></head><body><h1>Sorry, this product has been discontinued</h1></body></html>", 200, url)
+        else:
+            brand = brands_cycle[r % len(brands_cycle)]
+            # Put BrandB on Long tail ranks 17, 21, 25, 29, 33 to force 4th BrandB -> 5a_brand_cap!
+            if r in {17, 21, 25, 29, 33}:
+                brand = "BrandB Curve" if r == 29 else "BrandB"
+            kind = "wellies" if r % 5 == 0 else "boots"
+            title = f"{brand} Model{r} {kind} in black"
+            slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+            url = f"https://store.example.com/en-gb/{brand.lower().split()[0]}/{slug}/prd/{pid}"
+            pdp_htmls[url] = (_valid_pdp_html(pid, brand, title), 200, url)
+        items_spec.append((pid, brand, title, url))
+
+    # Build 2 listing pages (40 cards per page); repeat pid=1001 on page 2 to test Rule 3 deduplication
+    def _render_cards(rows):
+        out = []
+        for pid, brand, title, url in rows:
+            path = url.replace("https://store.example.com", "")
+            out.append(
+                f'<article data-product-id="{pid}"><a href="{path}">'
+                f'<img src="x.jpg"/><span class="brand">{brand}</span><h2>{title}</h2><span>£80.00</span></a></article>'
+            )
+        return "".join(out)
+
+    p1_html = (
+        '<html><body>'
+        '<select name="sort"><option value="best_seller">Best Sellers</option></select>'
+        '<aside><details><summary>Colour</summary><ul><li><label>Black</label></li><li><label>Brown</label></li></ul></details></aside>'
+        f'<main>{"".join(p1_cards)}{_render_cards(items_spec[:40])}</main>'
+        '<a rel="next" href="/en-gb/women/boots/cat?cid=1&sort=best_seller&page=2">Next</a>'
+        "</body></html>"
+    )
+    p2_rows = [items_spec[0]] + items_spec[40:]  # Repeat pid=1001 at start of Page 2!
+    p2_html = f"<html><body><main>{_render_cards(p2_rows)}</main></body></html>"
+
+    class _ListingFetcher:
+        def __init__(self):
+            self.calls: list[str] = []
+
+        def fetch_page(self, url: str, expected_text: str | None = None) -> PageResponse:
+            self.calls.append(url)
+            if "page=2" in url:
+                return PageResponse(url=url, final_url=url, status_code=200, text=p2_html, ok=True)
+            return PageResponse(url=url, final_url=url, status_code=200, text=p1_html, ok=True)
+
+    class _PdpFetcher:
+        def __init__(self):
+            self.calls: list[str] = []
+
+        def health_check(self) -> OrchestratorHealth:
+            return OrchestratorHealth(ok=True, max_running=5, client_timeout_s=60.0)
+
+        def fetch_url(self, url: str, run_id: str, expected_text: str | None = None) -> FetchResult:
+            self.calls.append(url)
+            html, status, final_u = pdp_htmls[url]
+            if status == 404:
+                return FetchResult(url=url, ok=False, agent_result="not_found", upstream_status_code=404, permanent_failure=True)
+            return FetchResult(
+                url=url,
+                ok=True,
+                agent_result="success",
+                strategy="requests",
+                attempts=1,
+                http_status=200,
+                upstream_status_code=status,
+                final_url=final_u,
+                html_content=html,
+            )
+
+    run_ctx = RunContext(run_id="rules-1-to-6-test", runs_root=tmp_path)
+    profile = SiteProfile()
+    l_fetcher = _ListingFetcher()
+    p_fetcher = _PdpFetcher()
+
+    res = discover_pdp_links(
+        base_url,
+        run_ctx,
+        l_fetcher,
+        profile,
+        core_product_types=["Boots", "Wellies"],
+        pdp_verifier_client=p_fetcher,
+    )
+
+    assert res.sort_resolution.sort_source == "auto_detected"
+    assert res.total_products_detected == 80  # 81 raw minus 1 ID duplicate = 80!
+    assert res.cutoff_c == 16
+    assert res.duplicates_removed == 1
+    assert res.sampled_count == 25
+
+    assert run_ctx.category_full_list_path.exists()
+    assert run_ctx.sampling_audit_path.exists()
+    audit = SamplingAuditReport.model_validate_json(run_ctx.sampling_audit_path.read_text(encoding="utf-8"))
+    assert audit.n == 80
+    assert audit.c == 16
+    assert len(audit.targets) == 25
+    assert len(audit.picks) == 25
+
+    skip_rules = {s.rule for s in audit.skips}
+    assert "5d_sponsored" in skip_rules
+    assert "5b_duplicate_style" in skip_rules
+    assert "5c_non_core_product_type" in skip_rules
+    assert "5e_page_load" in skip_rules
+    assert "5a_brand_cap" in skip_rules
+
+    # Segment boundaries respected strictly: 10 Best sellers <= 16, 15 Long tail >= 17
+    bs_picks = [p for p in audit.picks if p.segment == "Best seller"]
+    lt_picks = [p for p in audit.picks if p.segment == "Long tail"]
+    assert len(bs_picks) == 10 and all(1 <= p.picked_rank <= 16 for p in bs_picks)
+    assert len(lt_picks) == 15 and all(17 <= p.picked_rank <= 80 for p in lt_picks)
+
+    # Zero double-fetching: Stage 2 run_batch_fetch with resume=True skips all 25 cached PDPs!
+    calls_before_stage2 = len(p_fetcher.calls)
+    batch_sum = run_batch_fetch(
+        [p.url for p in audit.picks],
+        run_ctx,
+        p_fetcher,
+        OrchestratorConfig(),
+        resume=run_ctx.fetch_manifest_path.exists(),
+    )
+    assert batch_sum.skipped_resume == 25
+    assert batch_sum.succeeded == 0
+    assert len(p_fetcher.calls) == calls_before_stage2
+
+    # Rule 2: --from-full-list reuse makes 0 listing fetches
+    run_ctx2 = RunContext(run_id="reuse-full-list", runs_root=tmp_path)
+    l_calls_before = len(l_fetcher.calls)
+    res_reused = discover_pdp_links(
+        base_url,
+        run_ctx2,
+        l_fetcher,
+        profile,
+        core_product_types=["Boots", "Wellies"],
+        from_full_list=run_ctx.category_full_list_path,
+    )
+    assert len(l_fetcher.calls) == l_calls_before
+    assert res_reused.total_products_detected == 80
+    assert res_reused.sampled_count == 25

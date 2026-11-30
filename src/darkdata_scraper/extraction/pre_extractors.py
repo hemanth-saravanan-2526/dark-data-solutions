@@ -14,7 +14,7 @@ from lxml import html as lxml_html
 
 _KV_LINE_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9 /&(),'-]{1,45}):\s+(.{1,250})$")
 _COMPOSITION_KEY_RE = re.compile(
-    r"(?:material|fabric|composition|shell|outer|lining|filling|insulation|padding|sole)",
+    r"(?:material|fabric|composition|shell|outer|lining|filling|insulation|padding|sole|upper|body|main)",
     re.I,
 )
 _MEASUREMENT_RE = re.compile(
@@ -22,7 +22,7 @@ _MEASUREMENT_RE = re.compile(
     r"\bH\s*\d+(?:\.\d+)?\s*x\s*W\s*\d+(?:\.\d+)?(?:\s*x\s*D\s*\d+(?:\.\d+)?)?\s*(?:cm|mm|in(?:ches)?|\")?\b"
     r"|\b\d[\d,]*(?:\.\d+)?\s*(?:cm|mm|inches|inch|gsm|g/m2|g_m2_24h|oz|ml)\b"
     r"|\b\d+(?:\.\d+)?\""
-    r"|\b(?:strap drop|handle drop|water column|total length|back length|sleeve length|back width)\b"
+    r"|\b(?:strap drop|handle drop|heel height|sole height|shaft height|platform height|calf circumference|leg opening|inseam|rise|waist|chest|hip|water column|total length|back length|sleeve length|back width)\b"
     r"|\bapprox\.?\s*\d+(?:\.\d+)?"
     r")",
     re.I,
@@ -681,6 +681,257 @@ def _extract_measurements_and_fit(
     return measurements, fit_notes
 
 
+_EMBEDDED_STATE_TRIGGER_RE = re.compile(
+    r'"(?:sizeAndFit|size_and_fit|sizeFit|careInfo|care_info|careInstructions|care_instructions|'
+    r'aboutMe|about_me|materialComposition|material_composition|materials|composition|'
+    r'measurements|dimensions|productType|product_type|fitInfo|fit_info|variants|colourways|colorways)"\s*:',
+    re.I,
+)
+_SIZE_FIT_KEYS = frozenset({"sizeandfit", "sizefit", "measurements", "dimensions", "fitinfo", "modelinfo", "sizenotes"})
+_CARE_INFO_KEYS = frozenset({"careinfo", "careinstructions", "washcare", "garmentcare"})
+_MATERIAL_INFO_KEYS = frozenset(
+    {"aboutme", "materialcomposition", "materials", "fabriccomposition", "fabricdetails", "composition"}
+)
+_PRODUCT_TYPE_KEYS = frozenset({"producttype", "itemtype", "garmenttype", "subcategory", "categoryname"})
+_DESC_HTML_KEYS = frozenset({"description", "productdescription", "longdescription", "details"})
+
+
+def _clean_embedded_html_text(raw: str) -> str:
+    txt = html.unescape(raw or "")
+    txt = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</li>", "\n", txt)
+    txt = re.sub(r"<[^>]+>", " ", txt)
+    lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in txt.splitlines()]
+    return "\n".join(ln for ln in lines if ln)
+
+
+def _extract_embedded_product_state(soup: BeautifulSoup) -> dict[str, Any]:
+    """
+    Generically extract embedded JSON product state from storefront <script> blocks
+    (zero retailer hardcoding).
+    """
+    state: dict[str, Any] = {
+        "size_and_fit": [],
+        "care_info": [],
+        "materials_info": [],
+        "product_type": None,
+        "description_bullets": [],
+        "variant_colours": [],
+        "variant_sizes": [],
+    }
+    decoder = json.JSONDecoder()
+    decoded_roots: list[Any] = []
+
+    for sc in soup.find_all("script"):
+        stype = str(sc.get("type") or "").lower()
+        if "ld+json" in stype:
+            continue
+        raw = (sc.string or sc.get_text() or "").strip()
+        if not raw or len(raw) > 600_000 or not _EMBEDDED_STATE_TRIGGER_RE.search(raw):
+            continue
+
+        stripped = raw.lstrip()
+        if stripped.startswith("{") or stripped.startswith("["):
+            try:
+                decoded_roots.append(json.loads(stripped))
+                continue
+            except json.JSONDecodeError:
+                pass
+
+        # Decode top-level JS variable/state assignments like `window.config.product = {...};` or `Hydrate({...})`
+        pos = 0
+        assign_re = re.compile(r"(?:=|\()\s*\{")
+        while pos < len(raw) and len(decoded_roots) < 20:
+            m = assign_re.search(raw, pos)
+            if not m:
+                break
+            brace_idx = raw.find("{", m.start())
+            if brace_idx < 0:
+                break
+            try:
+                obj, end_idx = decoder.raw_decode(raw, brace_idx)
+                decoded_roots.append(obj)
+                pos = max(end_idx, brace_idx + 1)
+            except json.JSONDecodeError:
+                pos = brace_idx + 1
+
+    if not decoded_roots:
+        return state
+
+    def _add_unique(bucket: list[str], val: str) -> None:
+        cleaned = _clean_embedded_html_text(val)
+        if cleaned and cleaned not in bucket:
+            bucket.append(cleaned)
+
+    visited = 0
+    stack: list[tuple[Any, int]] = [(root, 0) for root in decoded_roots]
+    while stack and visited < 8000:
+        node, depth = stack.pop(0)
+        visited += 1
+        if depth > 10:
+            continue
+        if isinstance(node, list):
+            for el in node[:60]:
+                if isinstance(el, (dict, list)):
+                    stack.append((el, depth + 1))
+            continue
+        if not isinstance(node, dict):
+            continue
+
+        for k, v in node.items():
+            kn = re.sub(r"[^a-z]", "", str(k).lower())
+            if kn in _SIZE_FIT_KEYS and isinstance(v, (str, list)):
+                items = v if isinstance(v, list) else [v]
+                for it in items:
+                    if isinstance(it, str) and len(it.strip()) >= 2:
+                        _add_unique(state["size_and_fit"], it)
+            elif kn in _CARE_INFO_KEYS and isinstance(v, (str, list)):
+                items = v if isinstance(v, list) else [v]
+                for it in items:
+                    if isinstance(it, str) and len(it.strip()) >= 2:
+                        _add_unique(state["care_info"], it)
+            elif kn in _MATERIAL_INFO_KEYS:
+                if isinstance(v, str) and len(v.strip()) >= 2:
+                    _add_unique(state["materials_info"], v)
+                elif isinstance(v, list):
+                    for it in v:
+                        if isinstance(it, str) and len(it.strip()) >= 2:
+                            _add_unique(state["materials_info"], it)
+                elif isinstance(v, dict):
+                    parts = [
+                        f"{sk}: {sv}"
+                        for sk, sv in v.items()
+                        if isinstance(sv, str) and sv.strip()
+                    ]
+                    if parts:
+                        _add_unique(state["materials_info"], "\n".join(parts))
+            elif kn in _PRODUCT_TYPE_KEYS and not state["product_type"]:
+                if isinstance(v, dict):
+                    cand_pt = v.get("name") or v.get("label") or v.get("title")
+                    if isinstance(cand_pt, str) and 1 < len(cand_pt.strip()) <= 60:
+                        state["product_type"] = html.unescape(cand_pt).strip()
+                elif isinstance(v, str) and 1 < len(v.strip()) <= 60:
+                    state["product_type"] = html.unescape(v).strip()
+            elif kn in _DESC_HTML_KEYS and isinstance(v, str) and "<li" in v.lower():
+                frag_soup = BeautifulSoup(html.unescape(v), "lxml")
+                for li in frag_soup.find_all("li"):
+                    btxt = re.sub(r"\s+", " ", li.get_text(" ", strip=True)).strip()
+                    if 3 <= len(btxt) <= 250 and btxt not in state["description_bullets"]:
+                        state["description_bullets"].append(btxt)
+            elif kn in {"variants", "colourways", "colorways"} and isinstance(v, list):
+                for item in v[:50]:
+                    if not isinstance(item, dict):
+                        continue
+                    col = item.get("colour") or item.get("color") or item.get("colourName") or item.get("colorName")
+                    if isinstance(col, str):
+                        col_c = html.unescape(col).strip()
+                        if col_c and col_c.lower() not in _IGNORED_COLOUR_LABELS and col_c not in state["variant_colours"]:
+                            state["variant_colours"].append(col_c)
+                    sz = item.get("brandSize") or item.get("size") or item.get("sizeName")
+                    if isinstance(sz, str):
+                        sz_c = html.unescape(sz).strip()
+                        if sz_c and len(sz_c) <= 25 and sz_c.lower() not in _IGNORED_SIZE_LABELS and sz_c not in state["variant_sizes"]:
+                            state["variant_sizes"].append(sz_c)
+
+            if isinstance(v, (dict, list)):
+                stack.append((v, depth + 1))
+
+    return state
+
+
+def _merge_embedded_state(
+    state: dict[str, Any],
+    specifications: dict[str, str],
+    kv_pairs: list[str],
+    composition: dict[str, str],
+    sizes: list[str],
+    available_colours: list[str],
+    selected_colour: str | None,
+) -> tuple[list[str], list[dict[str, str]], str | None, str | None]:
+    """Merge embedded JSON state into specs/kv/composition/sizes/colours & extra dark_data."""
+    seen_pairs = set(kv_pairs)
+    extra_accordions: list[dict[str, str]] = []
+    extra_care: list[str] = []
+    extra_comp: list[str] = []
+
+    def _add_kv(k: str, v: str, *, is_comp: bool = False) -> None:
+        key = re.sub(r"\s+", " ", k).strip().rstrip(":").strip()
+        val = re.sub(r"\s+", " ", v).strip()
+        if not key or not val or len(key) > 60:
+            return
+        pair = f"{key}={val}"
+        if pair not in seen_pairs:
+            seen_pairs.add(pair)
+            kv_pairs.append(pair)
+        if key not in specifications:
+            specifications[key] = val
+        elif val not in specifications[key]:
+            specifications[key] = f"{specifications[key]}; {val}"
+        if is_comp or _COMPOSITION_KEY_RE.search(key):
+            if key not in composition:
+                composition[key] = val
+            elif val not in composition[key]:
+                composition[key] = f"{composition[key]}; {val}"
+
+    if state.get("product_type") and "Product type" not in specifications:
+        _add_kv("Product type", state["product_type"])
+
+    for care_block in state.get("care_info") or []:
+        flat = re.sub(r"\s+", " ", care_block).strip()
+        if flat:
+            _add_kv("Care", flat)
+            extra_care.append(flat)
+            extra_accordions.append({"heading": "Care", "body": flat})
+
+    for mat_block in state.get("materials_info") or []:
+        parsed_any_kv = False
+        # Split multiline OR comma-delimited `Part: Value` clauses without breaking inner % lists
+        segments = re.split(r"[\r\n]+|,\s*(?=[A-Za-z][A-Za-z /&'-]{1,25}:\s)", mat_block)
+        for seg in segments:
+            seg_c = seg.strip().rstrip(".")
+            if not seg_c:
+                continue
+            m = _KV_LINE_RE.match(seg_c)
+            if m:
+                _add_kv(m.group(1), m.group(2), is_comp=True)
+                parsed_any_kv = True
+        flat = re.sub(r"\s+", " ", mat_block).strip()
+        if not parsed_any_kv and flat:
+            _add_kv("Materials", flat, is_comp=True)
+        if flat:
+            extra_comp.append(flat)
+            extra_accordions.append({"heading": "Materials & Composition", "body": flat})
+
+    for sf_block in state.get("size_and_fit") or []:
+        for line in sf_block.splitlines():
+            line_c = line.strip()
+            if not line_c:
+                continue
+            m = _KV_LINE_RE.match(line_c)
+            if m:
+                _add_kv(m.group(1), m.group(2))
+        flat = re.sub(r"\s+", " ", sf_block).strip()
+        if flat:
+            extra_accordions.append({"heading": "Size & Fit", "body": flat})
+
+    for c in state.get("variant_colours") or []:
+        if c not in available_colours:
+            available_colours.append(c)
+    if selected_colour is None and len(available_colours) == 1:
+        selected_colour = available_colours[0]
+
+    if not sizes:
+        for s in state.get("variant_sizes") or []:
+            if s not in sizes:
+                sizes.append(s)
+
+    return (
+        list(state.get("description_bullets") or []),
+        extra_accordions,
+        "; ".join(extra_care) if extra_care else None,
+        "; ".join(extra_comp) if extra_comp else None,
+    )
+
+
 def parse_html_page(url: str, html_content: str) -> ParsedPage:
     """Build a ParsedPage context once per local PDP HTML snapshot."""
     soup = BeautifulSoup(html_content, "lxml")
@@ -703,9 +954,44 @@ def parse_html_page(url: str, html_content: str) -> ParsedPage:
     sizes = _extract_sizes(soup)
     selected_colour = _extract_selected_colour(soup)
     available_colours = _extract_colours(soup)
+
+    embedded_state = _extract_embedded_product_state(soup)
+    emb_bullets, emb_acc, emb_care, emb_comp = _merge_embedded_state(
+        embedded_state,
+        specifications,
+        kv_pairs,
+        composition,
+        sizes,
+        available_colours,
+        selected_colour,
+    )
+    if selected_colour is None and len(available_colours) == 1:
+        selected_colour = available_colours[0]
+
     gallery_images = _extract_gallery_images(soup, json_ld_objects, meta_tags, url)
     rating, review_count = _extract_rating_and_reviews(soup, json_ld_objects)
     dark_data = _extract_dark_data(soup, url, kv_pairs, json_ld_objects, composition)
+
+    if emb_bullets:
+        existing_bullets = list(dark_data.get("product_bullets") or [])
+        for b in emb_bullets:
+            if b not in existing_bullets:
+                existing_bullets.append(b)
+        dark_data["product_bullets"] = existing_bullets
+    if emb_acc:
+        existing_acc = list(dark_data.get("accordions") or [])
+        seen_sigs = {(a.get("heading", "").lower(), a.get("body", "")[:80]) for a in existing_acc}
+        for acc in emb_acc:
+            sig = (acc["heading"].lower(), acc["body"][:80])
+            if sig not in seen_sigs:
+                seen_sigs.add(sig)
+                existing_acc.append(acc)
+        dark_data["accordions"] = existing_acc
+    if emb_care and not dark_data.get("care_text"):
+        dark_data["care_text"] = emb_care
+    if emb_comp and not dark_data.get("composition_text"):
+        dark_data["composition_text"] = emb_comp
+
     measurements, fit_notes = _extract_measurements_and_fit(soup, kv_pairs, dark_data)
 
     return ParsedPage(

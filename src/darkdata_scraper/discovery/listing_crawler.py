@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import dataclass
+import time
+from collections import Counter
+from dataclasses import dataclass, field
 from typing import Callable
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 
@@ -13,9 +15,10 @@ from bs4 import BeautifulSoup, Tag
 
 from darkdata_scraper.config import DiscoverySettings
 from darkdata_scraper.discovery.page_fetcher import ListingPageFetcher
-from darkdata_scraper.discovery.pdp_classifier import PdpClassifier
+from darkdata_scraper.discovery.pdp_classifier import PdpClassifier, extract_product_id
 from darkdata_scraper.discovery.sampler import compute_target_ranks
 from darkdata_scraper.models import (
+    CatalogListItem,
     ListingFilterFacet,
     RejectedUrl,
     SampledProductMeta,
@@ -25,10 +28,17 @@ _COUNT_PATTERNS = [
     re.compile(r"\bof\s+([\d,]+)\s+(?:items?|products?|results?|styles?)\b", re.I),
     re.compile(r"\b([\d,]+)\s+(?:items?|products?|styles?|results?)\b", re.I),
 ]
+_VISIBLE_PAGE_SIZE_PATTERNS = [
+    re.compile(r"\bviewed\s+(\d+)\s+of\s+[\d,]+\b", re.I),
+    re.compile(r"\bshowing\s+(?:\d+\s*[-–]\s*)?(\d+)\s+of\s+[\d,]+\b", re.I),
+]
 _PAGE_OF_PATTERNS = [
     re.compile(r"\bpage\s+\d+\s+of\s+([\d,]+)\b", re.I),
     re.compile(r"\b\d+\s*/\s*([\d,]+)\b"),
 ]
+UrlSignature = tuple[tuple[str, str | None], ...]
+_SEGMENT_DIGITS_RE = re.compile(r"^\d+$")
+_SEGMENT_HTML_RE = re.compile(r"\.html?$", re.I)
 _IGNORED_FILTER_LABELS = frozenset(
     {"filter", "filters", "sort", "sort by", "show all filters", "clear all", "reset", "apply"}
 )
@@ -47,6 +57,9 @@ class OrganicListingItem:
     title: str | None = None
     price: str | None = None
     review_count: int | None = None
+    product_id: str = ""
+    brand: str | None = None
+    sponsored: bool = False
 
 
 @dataclass
@@ -59,6 +72,10 @@ class CrawlOutput:
     total_products_detected: int
     pages_fetched: int
     traversal_mode: str
+    raw_items_count: int = 0
+    duplicates_removed: int = 0
+    full_catalog_items: list[CatalogListItem] = field(default_factory=list)
+    sponsored_items: list[CatalogListItem] = field(default_factory=list)
 
 
 def _is_sponsored_container(tag: Tag, ad_indicators: list[str]) -> bool:
@@ -96,7 +113,7 @@ def _find_card_container(anchor: Tag) -> Tag:
     return anchor.find_parent("div") or anchor
 
 
-def _extract_card_details(anchor: Tag) -> tuple[str | None, str | None, int | None]:
+def _extract_card_details(anchor: Tag) -> tuple[str | None, str | None, int | None, str | None, Tag]:
     container = _find_card_container(anchor)
     title_el = container.find(["h2", "h3", "h4"]) or anchor
     title = re.sub(r"\s+", " ", title_el.get_text(" ", strip=True)).strip() or None
@@ -109,7 +126,15 @@ def _extract_card_details(anchor: Tag) -> tuple[str | None, str | None, int | No
         raw_num = rev_m.group(1) or rev_m.group(2)
         if raw_num:
             review_count = int(raw_num)
-    return title, price, review_count
+    brand_hint: str | None = None
+    brand_el = container.select_one(
+        "[itemprop='brand'], [data-testid*='brand' i], [class*='brand' i]"
+    )
+    if brand_el is not None:
+        bt = re.sub(r"\s+", " ", brand_el.get_text(" ", strip=True)).strip()
+        if bt and len(bt) <= 50:
+            brand_hint = bt
+    return title, price, review_count, brand_hint, container
 
 
 def extract_listing_filters(soup: BeautifulSoup) -> list[ListingFilterFacet]:
@@ -162,6 +187,21 @@ def extract_listing_filters(soup: BeautifulSoup) -> list[ListingFilterFacet]:
             facets.append(ListingFilterFacet(name=name, options=[]))
 
     return facets
+
+
+def _extract_visible_page_size(soup: BeautifulSoup) -> int | None:
+    """Detect visible per-page product count from banners like 'You've viewed 72 of 2,290 products'."""
+    for el in soup.select("[data-testid*='count' i], [class*='count' i], [class*='progress' i], p, span"):
+        txt = el.get_text(" ", strip=True)
+        if len(txt) > 140:
+            continue
+        for pat in _VISIBLE_PAGE_SIZE_PATTERNS:
+            m = pat.search(txt)
+            if m:
+                val = int(m.group(1))
+                if 1 <= val <= 500:
+                    return val
+    return None
 
 
 def _extract_total_pages(soup: BeautifulSoup) -> int | None:
@@ -247,6 +287,71 @@ def _with_page_param(url: str, param: str, page_num: int) -> str:
     return urlunparse(parsed._replace(query=urlencode(qs, doseq=True)))
 
 
+def _infer_pdp_url_patterns(seed_urls: list[str]) -> list[UrlSignature]:
+    """Infer structural URL path templates from confirmed PDP seeds on the page."""
+    by_len: dict[int, list[list[str]]] = {}
+    for url in seed_urls:
+        segs = [s for s in urlparse(url).path.strip("/").split("/") if s]
+        if len(segs) >= 2:
+            by_len.setdefault(len(segs), []).append(segs)
+
+    patterns: list[UrlSignature] = []
+    for seg_len, rows in sorted(by_len.items()):
+        if len(rows) < 3:
+            continue
+        sig: list[tuple[str, str | None]] = []
+        for idx in range(seg_len):
+            col = [r[idx] for r in rows]
+            n = len(col)
+            top_val, top_cnt = Counter(s.lower() for s in col).most_common(1)[0]
+            if top_cnt / n >= 0.80:
+                sig.append(("lit", top_val))
+            elif sum(bool(_SEGMENT_DIGITS_RE.match(s)) for s in col) / n >= 0.80:
+                sig.append(("num", None))
+            elif sum(bool(_SEGMENT_HTML_RE.search(s)) for s in col) / n >= 0.80:
+                sig.append(("html", None))
+            elif sum(len(s) >= 2 and "." not in s for s in col) / n >= 0.80:
+                sig.append(("slug", None))
+            else:
+                sig.append(("any", None))
+        if any(kind in {"lit", "num", "html"} for kind, _ in sig):
+            patterns.append(tuple(sig))
+    return patterns
+
+
+def _matches_inferred_pattern(url: str, patterns: list[UrlSignature]) -> bool:
+    if not patterns:
+        return False
+    segs = [s for s in urlparse(url).path.strip("/").split("/") if s]
+    for sig in patterns:
+        if len(segs) != len(sig):
+            continue
+        matched = True
+        for seg, (kind, literal) in zip(segs, sig):
+            if kind == "lit":
+                if seg.lower() != (literal or ""):
+                    matched = False
+                    break
+            elif kind == "num":
+                if not _SEGMENT_DIGITS_RE.match(seg):
+                    matched = False
+                    break
+            elif kind == "html":
+                if not _SEGMENT_HTML_RE.search(seg):
+                    matched = False
+                    break
+            elif kind == "slug":
+                if len(seg) < 2 or "." in seg:
+                    matched = False
+                    break
+            elif not seg:
+                matched = False
+                break
+        if matched:
+            return True
+    return False
+
+
 def _extract_page_items(
     html: str,
     page_url: str,
@@ -254,6 +359,8 @@ def _extract_page_items(
     classifier: PdpClassifier,
     settings: DiscoverySettings,
     rejected_out: list[RejectedUrl],
+    inferred_patterns: list[UrlSignature] | None = None,
+    sponsored_out: list[OrganicListingItem] | None = None,
 ) -> tuple[list[OrganicListingItem], BeautifulSoup]:
     soup = BeautifulSoup(html, "lxml")
     items: list[OrganicListingItem] = []
@@ -279,19 +386,38 @@ def _extract_page_items(
                         if u:
                             json_ld_urls.add(u)
 
-    def _scan_scope(scope_node: Tag | BeautifulSoup) -> tuple[list[OrganicListingItem], list[RejectedUrl]]:
-        found: list[OrganicListingItem] = []
+    def _scan_scope(scope_node: Tag | BeautifulSoup) -> tuple[list[OrganicListingItem], list[RejectedUrl], list[OrganicListingItem]]:
+        accepted_with_idx: list[tuple[int, OrganicListingItem]] = []
         rejected_local: list[RejectedUrl] = []
-        seen_on_page: set[str] = set()
-        pos = 0
-        for anchor in scope_node.find_all("a", href=True):
+        sponsored_local: list[OrganicListingItem] = []
+        low_conf_candidates: list[tuple[int, Tag, str, str, int]] = []
+        seen_local: set[str] = set()
+        seen_sponsored: set[str] = set()
+        for dom_idx, anchor in enumerate(scope_node.find_all("a", href=True)):
             if anchor.find_parent(["nav", "header", "footer"]):
                 continue
             card = _find_card_container(anchor)
             if card is not anchor and _is_sponsored_container(card, settings.ad_indicators):
+                sp_norm = classifier.normalize_url(anchor["href"])
                 rejected_local.append(
                     RejectedUrl(url=anchor["href"], reason="sponsored_or_ad_tile", source_page=page_url)
                 )
+                if sp_norm and sp_norm not in seen_sponsored:
+                    seen_sponsored.add(sp_norm)
+                    title, price, review_count, brand_hint, _ = _extract_card_details(anchor)
+                    sponsored_local.append(
+                        OrganicListingItem(
+                            url=sp_norm,
+                            listing_page=page_num,
+                            position_on_page=0,
+                            title=title,
+                            price=price,
+                            review_count=review_count,
+                            product_id=extract_product_id(sp_norm, card),
+                            brand=brand_hint,
+                            sponsored=True,
+                        )
+                    )
                 continue
 
             raw_href = anchor["href"]
@@ -301,36 +427,91 @@ def _extract_page_items(
                 from_json_ld=(raw_href in json_ld_urls),
             )
             if not is_pdp or norm_url is None:
+                rej_pos = len(rejected_local)
                 rejected_local.append(RejectedUrl(url=raw_href, reason=reason, source_page=page_url))
+                if reason.startswith("low_pdp_confidence:") and norm_url is not None:
+                    low_conf_candidates.append((dom_idx, anchor, raw_href, norm_url, rej_pos))
                 continue
-            if norm_url in seen_on_page:
+            if norm_url in seen_local:
                 continue
 
-            seen_on_page.add(norm_url)
-            pos += 1
-            title, price, review_count = _extract_card_details(anchor)
-            found.append(
-                OrganicListingItem(
-                    url=norm_url,
-                    listing_page=page_num,
-                    position_on_page=pos,
-                    title=title,
-                    price=price,
-                    review_count=review_count,
+            seen_local.add(norm_url)
+            title, price, review_count, brand_hint, card_el = _extract_card_details(anchor)
+            accepted_with_idx.append(
+                (
+                    dom_idx,
+                    OrganicListingItem(
+                        url=norm_url,
+                        listing_page=page_num,
+                        position_on_page=0,
+                        title=title,
+                        price=price,
+                        review_count=review_count,
+                        product_id=extract_product_id(norm_url, card_el),
+                        brand=brand_hint,
+                    ),
                 )
             )
-        return found, rejected_local
+
+        # Learn repeating PDP URL signatures from high-confidence seeds and rescue lazy-loaded cards.
+        learned = _infer_pdp_url_patterns([it.url for _, it in accepted_with_idx])
+        active_patterns: list[UrlSignature] = list(inferred_patterns or [])
+        for sig in learned:
+            if sig not in active_patterns:
+                active_patterns.append(sig)
+                if inferred_patterns is not None:
+                    inferred_patterns.append(sig)
+
+        if active_patterns and low_conf_candidates:
+            rescued_rej_indices: set[int] = set()
+            for dom_idx, anchor, _, norm_url, rej_pos in low_conf_candidates:
+                if norm_url in seen_local:
+                    rescued_rej_indices.add(rej_pos)
+                    continue
+                if _matches_inferred_pattern(norm_url, active_patterns):
+                    seen_local.add(norm_url)
+                    rescued_rej_indices.add(rej_pos)
+                    title, price, review_count, brand_hint, card_el = _extract_card_details(anchor)
+                    accepted_with_idx.append(
+                        (
+                            dom_idx,
+                            OrganicListingItem(
+                                url=norm_url,
+                                listing_page=page_num,
+                                position_on_page=0,
+                                title=title,
+                                price=price,
+                                review_count=review_count,
+                                product_id=extract_product_id(norm_url, card_el),
+                                brand=brand_hint,
+                            ),
+                        )
+                    )
+            if rescued_rej_indices:
+                rejected_local = [
+                    r for idx, r in enumerate(rejected_local) if idx not in rescued_rej_indices
+                ]
+
+        accepted_with_idx.sort(key=lambda pair: pair[0])
+        ordered_items: list[OrganicListingItem] = []
+        for pos, (_, item) in enumerate(accepted_with_idx, start=1):
+            item.position_on_page = pos
+            ordered_items.append(item)
+        return ordered_items, rejected_local, sponsored_local
 
     # Prefer anchors inside main listing/grid containers, falling back to full document
     # when <main> holds only editorial/promo banners and the product grid sits outside it.
     primary_scope = soup.select_one("main, #main, #MainContent, [role='main']")
     items: list[OrganicListingItem] = []
     rejected_local: list[RejectedUrl] = []
+    sponsored_local: list[OrganicListingItem] = []
     if primary_scope is not None:
-        items, rejected_local = _scan_scope(primary_scope)
+        items, rejected_local, sponsored_local = _scan_scope(primary_scope)
     if not items:
-        items, rejected_local = _scan_scope(soup)
+        items, rejected_local, sponsored_local = _scan_scope(soup)
     rejected_out.extend(rejected_local)
+    if sponsored_out is not None and sponsored_local:
+        sponsored_out.extend(sponsored_local)
 
     seen_on_page = {it.url for it in items}
     pos = len(items)
@@ -343,7 +524,12 @@ def _extract_page_items(
                 seen_on_page.add(norm_url)
                 pos += 1
                 items.append(
-                    OrganicListingItem(url=norm_url, listing_page=page_num, position_on_page=pos)
+                    OrganicListingItem(
+                        url=norm_url,
+                        listing_page=page_num,
+                        position_on_page=pos,
+                        product_id=extract_product_id(norm_url),
+                    )
                 )
 
     return items, soup
@@ -390,11 +576,69 @@ def _try_shopify_products_json(
                     position_on_page=idx,
                     title=prod.get("title"),
                     price=price,
+                    product_id=str(prod.get("id") or handle),
+                    brand=prod.get("vendor"),
                 )
             )
         if len(products) < 250:
             break
     return items or None
+
+
+def _dedup_and_number_catalog(
+    raw_items: list[OrganicListingItem],
+    raw_sponsored: list[OrganicListingItem],
+) -> tuple[list[CatalogListItem], list[CatalogListItem], int]:
+    """
+    Rule 3: Remove repeats by product ID keeping first position, then number ranks 1..N.
+    """
+    seen_ids: set[str] = set()
+    catalog_items: list[CatalogListItem] = []
+    dupes = 0
+    for item in raw_items:
+        pid = (item.product_id or extract_product_id(item.url)).strip()
+        pid_key = pid.lower()
+        if pid_key in seen_ids:
+            dupes += 1
+            continue
+        seen_ids.add(pid_key)
+        catalog_items.append(
+            CatalogListItem(
+                rank=len(catalog_items) + 1,
+                product_id=pid,
+                url=item.url,
+                listing_page=item.listing_page,
+                position_on_page=item.position_on_page,
+                title=item.title,
+                brand_raw=item.brand,
+                price=item.price,
+                review_count=item.review_count,
+                sponsored=False,
+            )
+        )
+
+    sponsored_catalog: list[CatalogListItem] = []
+    seen_sp: set[str] = set()
+    for sp in raw_sponsored:
+        pid = (sp.product_id or extract_product_id(sp.url)).strip()
+        if pid.lower() in seen_sp:
+            continue
+        seen_sp.add(pid.lower())
+        sponsored_catalog.append(
+            CatalogListItem(
+                rank=0,
+                product_id=pid,
+                url=sp.url,
+                listing_page=sp.listing_page,
+                position_on_page=sp.position_on_page,
+                title=sp.title,
+                brand_raw=sp.brand,
+                price=sp.price,
+                review_count=sp.review_count,
+                sponsored=True,
+            )
+        )
+    return catalog_items, sponsored_catalog, dupes
 
 
 def crawl_and_sample_listing(
@@ -413,8 +657,19 @@ def crawl_and_sample_listing(
 
     classifier = PdpClassifier(sorted_url, settings)
     rejected: list[RejectedUrl] = []
+    sponsored_raw: list[OrganicListingItem] = []
+    inferred_patterns: list[UrlSignature] = []
 
-    p1_items, p1_soup = _extract_page_items(page1_html, sorted_url, 1, classifier, settings, rejected)
+    p1_items, p1_soup = _extract_page_items(
+        page1_html,
+        sorted_url,
+        1,
+        classifier,
+        settings,
+        rejected,
+        inferred_patterns=inferred_patterns,
+        sponsored_out=sponsored_raw,
+    )
     filters = extract_listing_filters(p1_soup)
     total_detected = _extract_total_count(p1_soup)
     _emit(
@@ -449,24 +704,32 @@ def crawl_and_sample_listing(
                 )
                 for slot in slots
             ]
+            full_catalog, _, dupes = _dedup_and_number_catalog(shopify_items, [])
             return CrawlOutput(
                 sampled_products=sampled,
                 listing_filters=filters,
                 rejected_urls=rejected,
-                total_products_detected=total,
+                total_products_detected=len(full_catalog),
                 pages_fetched=1,
                 traversal_mode="shopify_json",
+                raw_items_count=len(shopify_items),
+                duplicates_removed=dupes,
+                full_catalog_items=full_catalog,
             )
 
     page_size = len(p1_items)
+    visible_ps = _extract_visible_page_size(p1_soup)
+    if visible_ps is not None:
+        page_size = max(page_size, visible_ps)
     total_pages = _extract_total_pages(p1_soup)
     if total_detected is not None and total_pages is not None and total_pages > 1:
         page_size = max(page_size, math.ceil(total_detected / total_pages))
     page_param = _detect_page_param(p1_soup, sorted_url)
 
-    # Page-Jump Mode for large catalogs with predictable page query param.
+    # Page-Jump Mode only when explicitly enabled (full_list_capture=False).
     if (
-        total_detected is not None
+        not settings.full_list_capture
+        and total_detected is not None
         and total_detected >= settings.page_jump_threshold
         and page_size > 0
         and page_param is not None
@@ -479,9 +742,62 @@ def crawl_and_sample_listing(
             long_tail_count=settings.long_tail_count,
         )
         page_cache: dict[int, list[OrganicListingItem]] = {1: p1_items}
+        p1_url_set = {it.url for it in p1_items}
+        effective_max_page = total_pages
         pages_fetched = 1
         sampled: list[SampledProductMeta] = []
         used_urls: set[str] = set()
+        missed_slots: list[Any] = []
+
+        def _make_meta(slot_obj: Any, chosen_item: OrganicListingItem) -> SampledProductMeta:
+            return SampledProductMeta(
+                sample_index=slot_obj.sample_index,
+                rank=slot_obj.rank,
+                segment=slot_obj.segment,
+                url=chosen_item.url,
+                listing_page=chosen_item.listing_page,
+                position_on_page=chosen_item.position_on_page,
+                listing_title=chosen_item.title,
+                listing_price=chosen_item.price,
+                listing_review_count=chosen_item.review_count,
+                total_catalog_products=total_detected,
+                discovery_strategy="page_jump",
+            )
+
+        def _fetch_jump_page(p_num: int, log_label: str) -> list[OrganicListingItem]:
+            nonlocal pages_fetched, effective_max_page
+            if p_num in page_cache:
+                return page_cache[p_num]
+            if effective_max_page is not None and p_num > effective_max_page:
+                page_cache[p_num] = []
+                return []
+            page_url = _with_page_param(sorted_url, page_param, p_num)
+            _emit(log_label)
+            resp = fetcher.fetch_page(page_url)
+            pages_fetched += 1
+            if not resp.ok:
+                page_cache[p_num] = []
+                return []
+            items, _ = _extract_page_items(
+                resp.text,
+                page_url,
+                p_num,
+                classifier,
+                settings,
+                rejected,
+                inferred_patterns=inferred_patterns,
+            )
+            # Detect out-of-range pages that wrap/loop back onto Page 1 items
+            if p_num > 1:
+                if not items:
+                    effective_max_page = min(effective_max_page, p_num - 1) if effective_max_page else (p_num - 1)
+                elif p1_url_set:
+                    overlap_ratio = len({it.url for it in items} & p1_url_set) / len(items)
+                    if overlap_ratio >= 0.80:
+                        items = []
+                        effective_max_page = min(effective_max_page, p_num - 1) if effective_max_page else (p_num - 1)
+            page_cache[p_num] = items
+            return items
 
         _emit(
             f"Using page_jump sampling across {total_detected} products "
@@ -489,24 +805,15 @@ def crawl_and_sample_listing(
         )
         for slot in slots:
             target_page = (slot.rank - 1) // page_size + 1
-            if total_pages is not None:
-                target_page = min(target_page, total_pages)
+            if effective_max_page is not None:
+                target_page = min(target_page, effective_max_page)
             idx_on_page = (slot.rank - 1) % page_size
-            if target_page not in page_cache:
-                page_url = _with_page_param(sorted_url, page_param, target_page)
-                _emit(f"Fetching listing page {target_page} for target rank #{slot.rank}")
-                resp = fetcher.fetch_page(page_url)
-                pages_fetched += 1
-                if resp.ok:
-                    items, _ = _extract_page_items(
-                        resp.text, page_url, target_page, classifier, settings, rejected
-                    )
-                    page_cache[target_page] = items
-                else:
-                    page_cache[target_page] = []
-
-            page_items = page_cache[target_page]
+            page_items = _fetch_jump_page(
+                target_page,
+                f"Fetching listing page {target_page} for target rank #{slot.rank}",
+            )
             if not page_items:
+                missed_slots.append(slot)
                 continue
             chosen = page_items[min(idx_on_page, len(page_items) - 1)]
             if chosen.url in used_urls:
@@ -515,25 +822,56 @@ def crawl_and_sample_listing(
                         chosen = alt
                         break
             if chosen.url in used_urls:
+                missed_slots.append(slot)
                 continue
             used_urls.add(chosen.url)
-            sampled.append(
-                SampledProductMeta(
-                    sample_index=slot.sample_index,
-                    rank=slot.rank,
-                    segment=slot.segment,
-                    url=chosen.url,
-                    listing_page=chosen.listing_page,
-                    position_on_page=chosen.position_on_page,
-                    listing_title=chosen.title,
-                    listing_price=chosen.price,
-                    listing_review_count=chosen.review_count,
-                    total_catalog_products=total_detected,
-                    discovery_strategy="page_jump",
-                )
-            )
+            sampled.append(_make_meta(slot, chosen))
+
+        # Backfill any missed slots from cached pages or adjacent valid pages so sample_size is met.
+        target_sample_total = min(settings.sample_size, total_detected)
+        if missed_slots and len(sampled) < target_sample_total:
+            still_missed: list[Any] = []
+            for slot in missed_slots:
+                if len(sampled) >= target_sample_total:
+                    break
+                desired_page = (slot.rank - 1) // page_size + 1
+                chosen_alt: OrganicListingItem | None = None
+                for cand_page in sorted(page_cache.keys(), key=lambda p: (abs(p - desired_page), p)):
+                    for item in page_cache[cand_page]:
+                        if item.url not in used_urls:
+                            chosen_alt = item
+                            break
+                    if chosen_alt is not None:
+                        break
+                if chosen_alt is not None:
+                    used_urls.add(chosen_alt.url)
+                    sampled.append(_make_meta(slot, chosen_alt))
+                else:
+                    still_missed.append(slot)
+
+            max_scan = min(settings.max_pages, effective_max_page or settings.max_pages)
+            next_seq_page = 2
+            while still_missed and len(sampled) < target_sample_total and next_seq_page <= max_scan:
+                if next_seq_page in page_cache:
+                    seq_items = page_cache[next_seq_page]
+                else:
+                    seq_items = _fetch_jump_page(
+                        next_seq_page,
+                        f"Backfilling missed sample slot from listing page {next_seq_page}",
+                    )
+                for item in seq_items:
+                    if not still_missed or len(sampled) >= target_sample_total:
+                        break
+                    if item.url in used_urls:
+                        continue
+                    slot = still_missed.pop(0)
+                    used_urls.add(item.url)
+                    sampled.append(_make_meta(slot, item))
+                max_scan = min(settings.max_pages, effective_max_page or settings.max_pages)
+                next_seq_page += 1
 
         if sampled:
+            sampled.sort(key=lambda s: s.sample_index)
             return CrawlOutput(
                 sampled_products=sampled,
                 listing_filters=filters,
@@ -543,39 +881,93 @@ def crawl_and_sample_listing(
                 traversal_mode="page_jump",
             )
 
-    # Full-Scan Mode: follow pagination sequentially up to max_pages.
-    all_items: list[OrganicListingItem] = list(p1_items)
-    seen_urls: set[str] = {it.url for it in p1_items}
+    # Rule 2: Page through the full sorted category once and collect every item.
+    raw_items: list[OrganicListingItem] = list(p1_items)
+    p1_url_set = {it.url for it in p1_items}
+    seen_pids: set[str] = {(it.product_id or extract_product_id(it.url)).lower() for it in p1_items}
     visited_page_urls: set[str] = {sorted_url}
     current_url = sorted_url
     current_soup = p1_soup
     pages_fetched = 1
+    consecutive_failures = 0
+    max_pages_limit = min(settings.max_pages, total_pages) if total_pages else settings.max_pages
 
-    for page_num in range(2, settings.max_pages + 1):
-        next_url = _find_next_page_url(current_soup, current_url)
-        if not next_url and page_param:
+    def _fetch_page_with_retry(page_url: str, page_idx: int):
+        retries = max(0, int(settings.page_fetch_retries))
+        backoff = max(0.0, float(settings.page_retry_backoff_seconds))
+        last_resp = None
+        for attempt in range(retries + 1):
+            last_resp = fetcher.fetch_page(page_url)
+            if last_resp.ok:
+                return last_resp
+            if last_resp.status_code in {404, 410}:
+                return last_resp
+            if attempt < retries:
+                delay = backoff * (attempt + 1)
+                _emit(
+                    f"Transient failure on listing page {page_idx} ({last_resp.error or last_resp.status_code}); "
+                    f"retrying ({attempt + 1}/{retries})..."
+                )
+                if delay > 0:
+                    time.sleep(delay)
+        return last_resp
+
+    for page_num in range(2, max_pages_limit + 1):
+        if consecutive_failures > 0 and page_param:
             next_url = _with_page_param(sorted_url, page_param, page_num)
+        else:
+            next_url = _find_next_page_url(current_soup, current_url)
+            if not next_url and page_param:
+                next_url = _with_page_param(sorted_url, page_param, page_num)
         if not next_url or next_url in visited_page_urls:
             break
         visited_page_urls.add(next_url)
-        resp = fetcher.fetch_page(next_url)
-        if not resp.ok:
-            break
+        resp = _fetch_page_with_retry(next_url, page_num)
+        if resp is None or not resp.ok:
+            if resp is not None and resp.status_code in {404, 410}:
+                break
+            consecutive_failures += 1
+            if consecutive_failures >= max(1, settings.max_consecutive_page_failures) or not page_param:
+                _emit(
+                    f"Stopping full-list crawl after {consecutive_failures} consecutive failed page(s) at page {page_num}."
+                )
+                break
+            _emit(
+                f"Skipping listing page {page_num} after retries ({resp.error if resp else 'error'}); "
+                f"advancing to page {page_num + 1}..."
+            )
+            continue
+        consecutive_failures = 0
         pages_fetched += 1
         page_items, current_soup = _extract_page_items(
-            resp.text, next_url, page_num, classifier, settings, rejected
+            resp.text,
+            next_url,
+            page_num,
+            classifier,
+            settings,
+            rejected,
+            inferred_patterns=inferred_patterns,
+            sponsored_out=sponsored_raw,
         )
-        added = 0
+        if not page_items:
+            break
+        if p1_url_set and (len({it.url for it in page_items} & p1_url_set) / len(page_items)) >= 0.80:
+            break
+        new_pid_added = 0
         for item in page_items:
-            if item.url not in seen_urls:
-                seen_urls.add(item.url)
-                all_items.append(item)
-                added += 1
+            pid_low = (item.product_id or extract_product_id(item.url)).lower()
+            if pid_low not in seen_pids:
+                seen_pids.add(pid_low)
+                new_pid_added += 1
+            raw_items.append(item)
         current_url = next_url
-        if added == 0:
+        if page_num % 10 == 0:
+            _emit(f"Full-list crawl page {page_num}: {len(seen_pids)} unique products captured so far...")
+        if new_pid_added == 0:
             break
 
-    n_total = len(all_items)
+    full_catalog, sponsored_catalog, dupes = _dedup_and_number_catalog(raw_items, sponsored_raw)
+    n_total = len(full_catalog)
     slots = compute_target_ranks(
         n_total,
         sample_size=settings.sample_size,
@@ -587,15 +979,17 @@ def crawl_and_sample_listing(
         SampledProductMeta(
             sample_index=slot.sample_index,
             rank=slot.rank,
+            target_rank=slot.rank,
             segment=slot.segment,
-            url=all_items[slot.rank - 1].url,
-            listing_page=all_items[slot.rank - 1].listing_page,
-            position_on_page=all_items[slot.rank - 1].position_on_page,
-            listing_title=all_items[slot.rank - 1].title,
-            listing_price=all_items[slot.rank - 1].price,
-            listing_review_count=all_items[slot.rank - 1].review_count,
+            url=full_catalog[slot.rank - 1].url,
+            product_id=full_catalog[slot.rank - 1].product_id,
+            listing_page=full_catalog[slot.rank - 1].listing_page,
+            position_on_page=full_catalog[slot.rank - 1].position_on_page,
+            listing_title=full_catalog[slot.rank - 1].title,
+            listing_price=full_catalog[slot.rank - 1].price,
+            listing_review_count=full_catalog[slot.rank - 1].review_count,
             total_catalog_products=n_total,
-            discovery_strategy="full_scan",
+            discovery_strategy="full_list" if settings.full_list_capture else "full_scan",
         )
         for slot in slots
         if 1 <= slot.rank <= n_total
@@ -606,5 +1000,9 @@ def crawl_and_sample_listing(
         rejected_urls=rejected,
         total_products_detected=total_detected or n_total,
         pages_fetched=pages_fetched,
-        traversal_mode="full_scan",
+        traversal_mode="full_list" if settings.full_list_capture else "full_scan",
+        raw_items_count=len(raw_items),
+        duplicates_removed=dupes,
+        full_catalog_items=full_catalog,
+        sponsored_items=sponsored_catalog,
     )

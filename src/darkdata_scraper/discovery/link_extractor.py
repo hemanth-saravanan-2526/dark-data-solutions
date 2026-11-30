@@ -1,15 +1,25 @@
-"""Stage 1 coordinator: resolves sorting, samples ~25 PDPs, and persists Stage 1 artifacts."""
+"""Stage 1 coordinator: resolves sorting, saves full list, runs eligibility 5a-5e, writes Rule 6 audit."""
 
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Callable
 
 from darkdata_scraper.config import RunContext, SiteProfile
+from darkdata_scraper.discovery.eligibility import select_eligible_25
 from darkdata_scraper.discovery.listing_crawler import crawl_and_sample_listing
 from darkdata_scraper.discovery.page_fetcher import ListingPageFetcher
+from darkdata_scraper.discovery.pdp_classifier import PdpClassifier
 from darkdata_scraper.discovery.sort_resolver import resolve_sorted_url
-from darkdata_scraper.models import DiscoveryResult
+from darkdata_scraper.models import (
+    CategoryFullListSnapshot,
+    DiscoveryResult,
+    ListingFilterFacet,
+    SortResolution,
+)
+from darkdata_scraper.orchestrator.batch_runner import FetchClientProtocol
 
 
 def discover_pdp_links(
@@ -19,44 +29,139 @@ def discover_pdp_links(
     profile: SiteProfile,
     expected_text: str | None = None,
     on_event: Callable[[str], None] | None = None,
+    *,
+    core_product_types: list[str] | None = None,
+    pdp_verifier_client: FetchClientProtocol | None = None,
+    from_full_list: Path | None = None,
 ) -> DiscoveryResult:
     """
-    Execute Stage 1 end-to-end and write pdp_urls.txt, sampled_products_meta.jsonl,
-    listing_filters.json, and rejected_urls.jsonl.
+    Execute Stage 1 end-to-end:
+      Rules 1-3: Sort resolution, full sorted list snapshot (date/time), dedup by product ID (rank 1..N)
+      Rules 4-6: Existing N/C/25 formula + eligibility checks 5a-5e + sampling_audit.json
     """
     def _emit(msg: str) -> None:
         if on_event is not None:
             on_event(msg)
 
     run_ctx.ensure_dirs()
-    settings = profile.discovery
+    settings = profile.discovery.model_copy(deep=True)
+    if core_product_types is not None:
+        settings.core_product_types = [t.strip() for t in core_product_types if t and t.strip()]
 
-    _emit(f"Fetching initial listing page: {input_url}")
-    p1_resp = fetcher.fetch_page(input_url, expected_text=expected_text)
-    if not p1_resp.ok:
-        raise RuntimeError(
-            f"Failed to fetch initial listing page {input_url}: {p1_resp.error or p1_resp.status_code}"
+    filters: list[ListingFilterFacet] = []
+    rejected_count = 0
+
+    if from_full_list is not None:
+        snapshot = CategoryFullListSnapshot.model_validate_json(
+            from_full_list.read_text(encoding="utf-8")
+        )
+        sort_res = SortResolution(
+            input_url=snapshot.input_url,
+            resolved_url=snapshot.resolved_sorted_url,
+            sort_source=snapshot.sort_source,
+            detected_label=snapshot.detected_sort_label,
+        )
+        full_catalog_items = snapshot.items
+        sponsored_items = []
+        raw_items_count = snapshot.raw_items_count
+        duplicates_removed = snapshot.duplicates_removed
+        pages_fetched = snapshot.pages_fetched
+        traversal_mode = "full_list"
+        filters_sibling = from_full_list.parent / "listing_filters.json"
+        if filters_sibling.exists():
+            filters = [
+                ListingFilterFacet.model_validate(f)
+                for f in json.loads(filters_sibling.read_text(encoding="utf-8"))
+            ]
+        _emit(
+            f"Reusing saved full list ({snapshot.captured_at}): N={len(full_catalog_items)} unique products"
+        )
+    else:
+        _emit(f"Fetching initial listing page: {input_url}")
+        p1_resp = fetcher.fetch_page(input_url, expected_text=expected_text)
+        if not p1_resp.ok:
+            raise RuntimeError(
+                f"Failed to fetch initial listing page {input_url}: {p1_resp.error or p1_resp.status_code}"
+            )
+
+        sort_res = resolve_sorted_url(input_url, p1_resp.text, settings)
+        _emit(f"Sort resolved ({sort_res.sort_source}): {sort_res.resolved_url}")
+        pages_extra = 0
+        sorted_html = p1_resp.text
+        if sort_res.resolved_url != input_url:
+            _emit(f"Fetching sorted listing page 1: {sort_res.resolved_url}")
+            sorted_resp = fetcher.fetch_page(sort_res.resolved_url, expected_text=expected_text)
+            if sorted_resp.ok:
+                sorted_html = sorted_resp.text
+                pages_extra = 1
+            else:
+                sort_res.resolved_url = input_url
+                sort_res.sort_source = "default_order"
+                sort_res.detected_label = None
+                _emit("Sorted URL fetch failed; falling back to default page order")
+
+        crawl = crawl_and_sample_listing(
+            sort_res.resolved_url, sorted_html, fetcher, settings, on_event=on_event
+        )
+        filters = crawl.listing_filters
+        full_catalog_items = crawl.full_catalog_items
+        sponsored_items = crawl.sponsored_items
+        raw_items_count = crawl.raw_items_count or len(full_catalog_items)
+        duplicates_removed = crawl.duplicates_removed
+        pages_fetched = crawl.pages_fetched + pages_extra
+        traversal_mode = crawl.traversal_mode
+        rejected_count = len(crawl.rejected_urls)
+
+        # Write rejected_urls.jsonl
+        with run_ctx.rejected_urls_path.open("w", encoding="utf-8") as f:
+            for rej in crawl.rejected_urls:
+                f.write(rej.model_dump_json() + "\n")
+
+        # Write category_full_list.json once with timestamp (Rules 2-3)
+        snapshot = CategoryFullListSnapshot(
+            captured_at=datetime.now(timezone.utc).isoformat(),
+            input_url=input_url,
+            resolved_sorted_url=sort_res.resolved_url,
+            sort_source=sort_res.sort_source,
+            detected_sort_label=sort_res.detected_label,
+            core_product_types=list(settings.core_product_types),
+            pages_fetched=pages_fetched,
+            raw_items_count=raw_items_count,
+            duplicates_removed=duplicates_removed,
+            unique_count_n=len(full_catalog_items),
+            items=full_catalog_items,
+        )
+        run_ctx.category_full_list_path.write_text(
+            snapshot.model_dump_json(indent=2), encoding="utf-8"
+        )
+        _emit(
+            f"Saved full category list ({len(full_catalog_items)} unique after {duplicates_removed} ID dupes removed) "
+            f"-> category_full_list.json"
         )
 
-    sort_res = resolve_sorted_url(input_url, p1_resp.text, settings)
-    _emit(f"Sort resolved ({sort_res.sort_source}): {sort_res.resolved_url}")
-    pages_extra = 0
-    sorted_html = p1_resp.text
-    if sort_res.resolved_url != input_url:
-        _emit(f"Fetching sorted listing page 1: {sort_res.resolved_url}")
-        sorted_resp = fetcher.fetch_page(sort_res.resolved_url, expected_text=expected_text)
-        if sorted_resp.ok:
-            sorted_html = sorted_resp.text
-            pages_extra = 1
-        else:
-            # Fall back cleanly to Page 1 if auto-sorted URL fails
-            sort_res.resolved_url = input_url
-            sort_res.sort_source = "default_order"
-            sort_res.detected_label = None
-            _emit("Sorted URL fetch failed; falling back to default page order")
+    classifier = PdpClassifier(sort_res.resolved_url, settings)
+    sampled_products, audit_report = select_eligible_25(
+        catalog_items=full_catalog_items,
+        sponsored_items=sponsored_items,
+        raw_items_count=raw_items_count,
+        duplicates_removed=duplicates_removed,
+        listing_filters=filters,
+        category_url=input_url,
+        resolved_sorted_url=sort_res.resolved_url,
+        sort_source=sort_res.sort_source,
+        classifier=classifier,
+        settings=settings,
+        run_ctx=run_ctx,
+        pdp_verifier_client=pdp_verifier_client,
+        on_event=on_event,
+    )
 
-    crawl = crawl_and_sample_listing(
-        sort_res.resolved_url, sorted_html, fetcher, settings, on_event=on_event
+    # Fallback to baseline crawler sample only if full_catalog_items was empty (e.g. legacy page_jump path)
+    if not sampled_products and from_full_list is None and not full_catalog_items:
+        sampled_products = crawl.sampled_products  # type: ignore[possibly-undefined]
+
+    run_ctx.sampling_audit_path.write_text(
+        audit_report.model_dump_json(indent=2), encoding="utf-8"
     )
 
     # Write call_api.py-compatible pdp_urls.txt
@@ -64,42 +169,40 @@ def discover_pdp_links(
         f"# run_id: {run_ctx.run_id}",
         f"# input_url: {input_url}",
         f"# resolved_sorted_url: {sort_res.resolved_url} ({sort_res.sort_source})",
-        f"# sampled: {len(crawl.sampled_products)} of {crawl.total_products_detected}",
+        f"# N={audit_report.n}, C={audit_report.c}, sampled={len(sampled_products)}, skips={len(audit_report.skips)}",
     ]
-    url_lines = [item.url for item in crawl.sampled_products]
+    url_lines = [item.url for item in sampled_products]
     run_ctx.pdp_urls_path.write_text(
         "\n".join(header_lines + url_lines) + "\n", encoding="utf-8"
     )
     _emit(
-        f"Saved {len(crawl.sampled_products)} sampled PDP URLs to pdp_urls.txt "
-        f"({len(crawl.listing_filters)} Page-1 filters, {len(crawl.rejected_urls)} rejected links)"
+        f"Saved {len(sampled_products)} eligible PDP URLs (N={audit_report.n}, C={audit_report.c}, "
+        f"{len(audit_report.skips)} skips logged, {len(filters)} Page-1 filters)"
     )
 
     # Write sampled_products_meta.jsonl
     with run_ctx.sampled_meta_path.open("w", encoding="utf-8") as f:
-        for item in crawl.sampled_products:
+        for item in sampled_products:
             f.write(item.model_dump_json() + "\n")
 
     # Write listing_filters.json
     run_ctx.listing_filters_path.write_text(
-        json.dumps([facet.model_dump() for facet in crawl.listing_filters], indent=2),
+        json.dumps([facet.model_dump() for facet in filters], indent=2),
         encoding="utf-8",
     )
-
-    # Write rejected_urls.jsonl
-    with run_ctx.rejected_urls_path.open("w", encoding="utf-8") as f:
-        for rej in crawl.rejected_urls:
-            f.write(rej.model_dump_json() + "\n")
 
     return DiscoveryResult(
         run_id=run_ctx.run_id,
         sort_resolution=sort_res,
-        total_products_detected=crawl.total_products_detected,
-        pages_fetched=crawl.pages_fetched + pages_extra,
-        traversal_mode=crawl.traversal_mode,  # type: ignore[arg-type]
-        sampled_count=len(crawl.sampled_products),
-        rejected_count=len(crawl.rejected_urls),
-        filter_facets_count=len(crawl.listing_filters),
-        sampled_products=crawl.sampled_products,
-        listing_filters=crawl.listing_filters,
+        total_products_detected=audit_report.n or (crawl.total_products_detected if from_full_list is None else 0),
+        cutoff_c=audit_report.c if audit_report.n > 0 else None,
+        duplicates_removed=duplicates_removed,
+        skips_count=len(audit_report.skips),
+        pages_fetched=pages_fetched,
+        traversal_mode=traversal_mode,  # type: ignore[arg-type]
+        sampled_count=len(sampled_products),
+        rejected_count=rejected_count,
+        filter_facets_count=len(filters),
+        sampled_products=sampled_products,
+        listing_filters=filters,
     )

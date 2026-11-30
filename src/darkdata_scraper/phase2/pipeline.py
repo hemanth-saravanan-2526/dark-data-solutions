@@ -1,0 +1,253 @@
+"""End-to-end Phase 2 orchestrator: Schema -> Audit/Enrich -> Search Sim -> Dashboard & Workbooks."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from darkdata_scraper.config import LLMConfig, RunContext
+from darkdata_scraper.phase2.dashboard_renderer import render_dashboard_html
+from darkdata_scraper.phase2.llm_client import Phase2LLMClient
+from darkdata_scraper.phase2.metrics import compute_summary_metrics
+from darkdata_scraper.phase2.models import (
+    AuditedProduct,
+    CategorySchema,
+    DashboardDataset,
+    DashboardMeta,
+    SearchQueryResult,
+)
+from darkdata_scraper.phase2.product_auditor import audit_and_enrich_products
+from darkdata_scraper.phase2.schema_discoverer import discover_category_schema
+from darkdata_scraper.phase2.search_simulator import generate_and_run_search_audit
+from darkdata_scraper.phase2.workbook_exporter import export_brand_approval_csv, export_phase2_workbooks
+
+_FINDINGS_SYSTEM_PROMPT = """You are writing the Executive Key Findings bullets for an e-commerce Dark Data Solution report.
+Given `sample_size`, computed `summary_metrics`, product contradiction examples, and top search failures, write 5 to 6 concise, high-impact executive findings backed strictly by the supplied numbers.
+
+CRITICAL TERMINOLOGY:
+- `summary_metrics.kpi1.today_count`, `after_count`, and `denom` count applicable (product x decision_attribute) cells across the `sample_size` sampled products. NEVER refer to `kpi1.denom` or `kpi1.after_count` as "sampled products" — call them "applicable attribute cells" or "attribute instances" (and cite `sample_size` when mentioning how many products were audited).
+
+Return ONLY a valid JSON object:
+{
+  "key_findings": [
+    "5–6 concise bullets citing exact counts/percentages from summary_metrics and specific real examples from the catalog."
+  ],
+  "listing_issues": [
+    "Optional additional catalog/listing-level issues observed across the sample."
+  ]
+}"""
+
+
+def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    out: list[dict[str, Any]] = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.strip():
+            try:
+                obj = json.loads(line)
+                if isinstance(obj, dict):
+                    out.append(obj)
+            except json.JSONDecodeError:
+                continue
+    return out
+
+
+def _generate_executive_findings(
+    schema: CategorySchema,
+    products: list[AuditedProduct],
+    queries: list[SearchQueryResult],
+    summary_metrics: dict[str, Any],
+    listing_issues: list[str],
+    llm_client: Phase2LLMClient,
+) -> tuple[list[str], list[str]]:
+    sample_issues = [
+        {"n": p.n, "name": p.name, "issues": p.issues}
+        for p in products
+        if p.issues
+    ][:8]
+    top_bad_queries = [
+        {"q": q.q, "attr": q.attr, "reason": q.reason, "rel": len(q.rel), "found_today": sum(1 for pn in q.rel if (q.pos.get(str(pn)) or 999) <= 20)}
+        for q in queries
+    ][:8]
+    try:
+        resp = llm_client.complete_json(
+            _FINDINGS_SYSTEM_PROMPT,
+            {
+                "retailer_name": schema.retailer_name,
+                "category_name": schema.category_name,
+                "sample_size": len(products),
+                "summary_metrics": summary_metrics,
+                "sample_product_issues": sample_issues,
+                "listing_issues": listing_issues,
+                "top_queries": top_bad_queries,
+            },
+        )
+        findings = [str(f).strip() for f in (resp.get("key_findings") or []) if str(f).strip()]
+        extra_li = [str(x).strip() for x in (resp.get("listing_issues") or []) if str(x).strip()]
+        merged_li = list(dict.fromkeys([*listing_issues, *extra_li]))
+        if findings:
+            return findings[:7], merged_li
+    except Exception:
+        pass
+
+    # Deterministic numeric fallback if findings generation fails
+    k1 = summary_metrics.get("kpi1", {})
+    se = (summary_metrics.get("search") or {}).get("all", {})
+    fallback = [
+        f"Decision attributes jump from {k1.get('today_pct', 0)}% filterable today to {k1.get('after_pct', 0)}% after enrichment across {len(products)} sampled products.",
+        f"{se.get('not_matching_pct', 0)}% of top-10 search results fail to match across {len(queries)} benchmark shopper queries.",
+        f"{summary_metrics.get('issues_total', 0)} product-level data contradictions and quality issues were flagged across the sample.",
+    ]
+    return fallback, listing_issues
+
+
+def run_phase2_analysis(
+    run_ctx: RunContext,
+    *,
+    search_mode: str = "simulated",
+    generate_workbooks: bool = True,
+    llm_config: LLMConfig | None = None,
+    on_event: Callable[[str], None] | None = None,
+) -> DashboardDataset:
+    """
+    Execute complete Phase 2 pipeline on an existing Phase 1 run directory and persist
+    dashboard_data.json, dark_data_dashboard.html, brand_approval_queue.csv, and 4 Excel workbooks.
+    """
+    def _emit(msg: str) -> None:
+        if on_event is not None:
+            on_event(msg)
+
+    if not run_ctx.extracted_jsonl_path.exists():
+        raise FileNotFoundError(
+            f"Phase 1 extracted products not found: {run_ctx.extracted_jsonl_path}. "
+            "Run Stage 1-3 extraction first."
+        )
+
+    raw_products = _read_jsonl(run_ctx.extracted_jsonl_path)
+    if not raw_products:
+        raise RuntimeError(f"No extracted products found in {run_ctx.extracted_jsonl_path}")
+
+    listing_filters: list[dict[str, Any]] = []
+    if run_ctx.listing_filters_path.exists():
+        try:
+            loaded_f = json.loads(run_ctx.listing_filters_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_f, list):
+                listing_filters = loaded_f
+        except json.JSONDecodeError:
+            listing_filters = []
+
+    run_summary: dict[str, Any] = {}
+    if run_ctx.run_summary_path.exists():
+        try:
+            run_summary = json.loads(run_ctx.run_summary_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            run_summary = {}
+
+    sampled_meta = _read_jsonl(run_ctx.sampled_meta_path)
+    input_url = str(run_summary.get("input_url") or raw_products[0].get("source_url") or "")
+    total_catalog = int(
+        ((run_summary.get("discovery") or {}).get("total_products_detected"))
+        or (sampled_meta[0].get("total_catalog_products") if sampled_meta else 0)
+        or len(raw_products)
+    )
+    captured_date = datetime.now(timezone.utc).strftime("%d %b %Y")
+    if run_ctx.run_summary_path.exists():
+        ts = run_ctx.run_summary_path.stat().st_mtime
+        captured_date = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%d %b %Y")
+
+    cfg = llm_config or LLMConfig()
+    llm_client = Phase2LLMClient(cfg)
+    _emit(f"Starting Phase 2 Dark Data Intelligence using model={cfg.effective_phase2_model}")
+
+    # Step 1: Dynamic Category & Decision Schema Discovery
+    schema = discover_category_schema(raw_products, listing_filters, input_url, llm_client, on_event=_emit)
+    _emit(
+        f"Schema discovered for {schema.retailer_name} · {schema.category_name}: "
+        f"{len(schema.filter_attrs)} baseline filters, {len(schema.decision_attrs)} decision attributes"
+    )
+
+    # Step 2: Batched BEFORE Audit + Contradictions + Grounded AFTER Enrichment
+    audited_products, approval_queue, listing_issues = audit_and_enrich_products(
+        schema,
+        raw_products,
+        listing_filters,
+        llm_client,
+        on_event=_emit,
+    )
+    _emit(
+        f"Audited {len(audited_products)} products · flagged {sum(len(p.issues) for p in audited_products)} issues · "
+        f"queued {len(approval_queue)} items for brand approval"
+    )
+
+    # Step 3: Search Discovery Audit & Simulation
+    queries, actual_search_mode = generate_and_run_search_audit(
+        schema,
+        audited_products,
+        llm_client,
+        search_mode=search_mode,
+        total_catalog=total_catalog,
+        run_id=run_ctx.run_id,
+        on_event=_emit,
+    )
+
+    # Step 4: Deterministic Metrics + Executive Key Findings
+    summary_metrics = compute_summary_metrics(schema, audited_products, queries)
+    _emit("Synthesizing executive key findings...")
+    key_findings, listing_issues = _generate_executive_findings(
+        schema,
+        audited_products,
+        queries,
+        summary_metrics,
+        listing_issues,
+        llm_client,
+    )
+
+    meta = DashboardMeta(
+        run_id=run_ctx.run_id,
+        retailer_name=schema.retailer_name,
+        domain=schema.domain,
+        category_name=schema.category_name,
+        input_url=input_url,
+        captured_date=captured_date,
+        sample_size=len(audited_products),
+        total_catalog_products=total_catalog,
+        currency_code=schema.currency_code,
+        currency_symbol=schema.currency_symbol,
+        search_mode=actual_search_mode,  # type: ignore[arg-type]
+        model_used=cfg.effective_phase2_model,
+        generated_at=datetime.now(timezone.utc).isoformat(),
+    )
+
+    dataset = DashboardDataset(
+        meta=meta,
+        schema=schema,
+        products=audited_products,
+        queries=queries,
+        key_findings=key_findings,
+        listing_issues=listing_issues,
+        brand_approval_queue=approval_queue,
+        summary_metrics=summary_metrics,
+    )
+
+    # Step 5: Persist dashboard_data.json, standalone White & Orange HTML, CSV, and 4 Workbooks
+    run_ctx.dashboard_data_path.write_text(
+        dataset.model_dump_json(indent=2, by_alias=True),
+        encoding="utf-8",
+    )
+    render_dashboard_html(dataset, run_ctx.dashboard_html_path)
+    if generate_workbooks:
+        _emit("Exporting 4 formula-driven Excel workbooks + brand approval CSV...")
+        export_phase2_workbooks(run_ctx, dataset)
+    else:
+        export_brand_approval_csv(dataset, run_ctx.brand_approval_csv_path)
+
+    _emit(
+        f"Phase 2 complete: Decision coverage {summary_metrics['kpi1']['today_pct']}% -> "
+        f"{summary_metrics['kpi1']['after_pct']}% | Pilot search lift "
+        f"{summary_metrics['pilot_lift']['found_today']} -> {summary_metrics['pilot_lift']['found_after']} of "
+        f"{summary_metrics['pilot_lift']['total_pairs']}"
+    )
+    return dataset

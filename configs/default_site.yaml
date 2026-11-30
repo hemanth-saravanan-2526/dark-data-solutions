@@ -6,11 +6,32 @@ discovery:
   best_seller_ratio: 0.20
   best_seller_count: 10
   long_tail_count: 15
-  max_pages: 50
+  full_list_capture: true
+  max_pages: 150
   page_jump_threshold: 100
   collapse_variants: true
   allow_cross_locale: false
   shopify_json_fallback: true
+  core_product_types: []
+  max_per_brand: 3
+  enforce_page_load_check: true
+  page_fetch_retries: 2
+  page_retry_backoff_seconds: 2.0
+  max_consecutive_page_failures: 2
+  brand_subline_suffixes:
+    - "extra wide fit"
+    - "wide fit"
+    - "narrow fit"
+    - "plus size"
+    - "big & tall"
+    - "big and tall"
+    - "slim fit"
+    - "curve"
+    - "plus"
+    - "petite"
+    - "tall"
+    - "maternity"
+    - "regular"
 
   sort_query_keys:
     - sort

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import re
 from pathlib import Path
 from typing import Any, Callable
 
@@ -45,6 +46,162 @@ def _read_html_file(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
 
 
+def _coerce_str_scalar(val: Any) -> str | None:
+    if val is None:
+        return None
+    if isinstance(val, list):
+        parts = [str(x).strip() for x in val if x is not None and str(x).strip()]
+        return ", ".join(parts) if parts else None
+    if isinstance(val, dict):
+        parts = [f"{k}: {v}" for k, v in val.items() if k and v is not None and str(v).strip()]
+        return "; ".join(parts) if parts else None
+    s = str(val).strip()
+    return s or None
+
+
+def _coerce_str_list(val: Any, fallback: list[str]) -> list[str]:
+    if not val:
+        return list(fallback)
+    items = val if isinstance(val, list) else [val]
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for it in items:
+        s = str(it).strip()
+        if s and s not in seen:
+            seen.add(s)
+            cleaned.append(s)
+    return cleaned or list(fallback)
+
+
+def _coerce_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        return float(val)
+    m = re.search(r"-?\d+(?:[.,]\d+)?", str(val).replace(",", ""))
+    return float(m.group(0)) if m else None
+
+
+def _coerce_int(val: Any) -> int | None:
+    f = _coerce_float(val)
+    return int(round(f)) if f is not None else None
+
+
+def _coerce_specifications(
+    raw_specs: Any,
+    page: Any,
+    dark_data: dict[str, Any],
+    kv_pairs: list[str],
+) -> dict[str, str]:
+    """Ensure specifications is always dict[str, str]; route plain bullets into dark_data."""
+    specs: dict[str, str] = {}
+    for k, v in (getattr(page, "specifications", None) or {}).items():
+        ks, vs = str(k).strip(), str(v).strip()
+        if ks and vs:
+            specs[ks] = vs
+
+    if isinstance(raw_specs, dict):
+        for k, v in raw_specs.items():
+            ks, vs = str(k).strip(), str(v).strip()
+            if ks and vs:
+                specs[ks] = vs
+        return specs
+
+    lines: list[str] = []
+    if isinstance(raw_specs, list):
+        lines = [str(x).strip() for x in raw_specs if x is not None and str(x).strip()]
+    elif isinstance(raw_specs, str) and raw_specs.strip():
+        lines = [ln.strip() for ln in re.split(r"[\r\n;•]+", raw_specs) if ln.strip()]
+
+    if lines:
+        bullets = list(dark_data.get("product_bullets") or [])
+        for line in lines:
+            if ":" in line:
+                k_part, v_part = line.split(":", 1)
+                k_clean, v_clean = k_part.strip(), v_part.strip()
+                if k_clean and v_clean and len(k_clean) <= 45:
+                    specs[k_clean] = v_clean
+                    pair_str = f"{k_clean}={v_clean}"
+                    if pair_str not in kv_pairs:
+                        kv_pairs.append(pair_str)
+                    continue
+            if line not in bullets:
+                bullets.append(line)
+        if bullets:
+            dark_data["product_bullets"] = bullets
+    return specs
+
+
+def build_product_record(
+    url: str,
+    manifest_rec: dict[str, Any],
+    page: Any,
+    extracted_fields: dict[str, Any],
+    missing_req: list[str],
+    meta: dict[str, Any],
+) -> ProductRecord:
+    """Safely build a schema-validated ProductRecord with generic type coercion."""
+    dark_data = dict(page.dark_data or {})
+    kv_pairs = list(page.kv_pairs or [])
+    specs = _coerce_specifications(
+        extracted_fields.get("specifications"),
+        page,
+        dark_data,
+        kv_pairs,
+    )
+
+    return ProductRecord(
+        sample_index=meta.get("sample_index"),
+        rank=meta.get("rank"),
+        segment=meta.get("segment"),
+        source_url=url,
+        final_url=manifest_rec.get("final_url"),
+        url_slug=_coerce_str_scalar(extracted_fields.get("url_slug")) or page.url_slug,
+        html_path=manifest_rec["html_path"],
+        title=page.title,
+        product_name=_coerce_str_scalar(extracted_fields.get("product_name")),
+        brand=_coerce_str_scalar(extracted_fields.get("brand")),
+        sku=_coerce_str_scalar(extracted_fields.get("sku")),
+        retailer_product_type=_coerce_str_scalar(extracted_fields.get("retailer_product_type")),
+        price=_coerce_float(extracted_fields.get("price")),
+        original_price=_coerce_float(extracted_fields.get("original_price")),
+        currency=_coerce_str_scalar(extracted_fields.get("currency")),
+        colour=_coerce_str_scalar(extracted_fields.get("colour")),
+        available_colours=_coerce_str_list(
+            extracted_fields.get("available_colours"), page.available_colours
+        ),
+        sizes=_coerce_str_list(extracted_fields.get("sizes"), page.sizes),
+        breadcrumbs=page.breadcrumbs,
+        primary_image_url=_coerce_str_scalar(extracted_fields.get("primary_image_url")),
+        gallery_images=_coerce_str_list(
+            extracted_fields.get("gallery_images"), page.gallery_images
+        ),
+        rating=(
+            _coerce_float(extracted_fields.get("rating"))
+            if extracted_fields.get("rating") is not None
+            else page.rating
+        ),
+        review_count=(
+            _coerce_int(extracted_fields.get("review_count"))
+            if extracted_fields.get("review_count") is not None
+            else page.review_count
+        ),
+        description=(
+            _coerce_str_scalar(extracted_fields.get("description"))
+            or dark_data.get("description_text")
+        ),
+        specifications=specs,
+        composition=page.composition,
+        measurements=page.measurements,
+        fit_and_sizing_notes=page.fit_and_sizing_notes,
+        duplicate_spec_keys=page.duplicate_spec_keys,
+        kv_pairs=kv_pairs,
+        extracted_fields=extracted_fields,
+        dark_data=dark_data,
+        missing_required_fields=missing_req,
+    )
+
+
 def _run_extraction_pass(
     run_ctx: RunContext,
     latest_success: dict[str, dict[str, Any]],
@@ -68,45 +225,13 @@ def _run_extraction_pass(
         meta = sampled_meta.get(url, {})
 
         records.append(
-            ProductRecord(
-                sample_index=meta.get("sample_index"),
-                rank=meta.get("rank"),
-                segment=meta.get("segment"),
-                source_url=url,
-                final_url=manifest_rec.get("final_url"),
-                url_slug=extracted_fields.get("url_slug") or page.url_slug,
-                html_path=manifest_rec["html_path"],
-                title=page.title,
-                product_name=extracted_fields.get("product_name"),
-                brand=extracted_fields.get("brand"),
-                sku=extracted_fields.get("sku"),
-                retailer_product_type=extracted_fields.get("retailer_product_type"),
-                price=extracted_fields.get("price"),
-                original_price=extracted_fields.get("original_price"),
-                currency=extracted_fields.get("currency"),
-                colour=extracted_fields.get("colour"),
-                available_colours=extracted_fields.get("available_colours") or page.available_colours,
-                sizes=extracted_fields.get("sizes") or page.sizes,
-                breadcrumbs=page.breadcrumbs,
-                primary_image_url=extracted_fields.get("primary_image_url"),
-                gallery_images=extracted_fields.get("gallery_images") or page.gallery_images,
-                rating=extracted_fields.get("rating") if extracted_fields.get("rating") is not None else page.rating,
-                review_count=(
-                    extracted_fields.get("review_count")
-                    if extracted_fields.get("review_count") is not None
-                    else page.review_count
-                ),
-                description=extracted_fields.get("description")
-                or page.dark_data.get("description_text"),
-                specifications=extracted_fields.get("specifications") or page.specifications,
-                composition=page.composition,
-                measurements=page.measurements,
-                fit_and_sizing_notes=page.fit_and_sizing_notes,
-                duplicate_spec_keys=page.duplicate_spec_keys,
-                kv_pairs=page.kv_pairs,
-                extracted_fields=extracted_fields,
-                dark_data=page.dark_data,
-                missing_required_fields=missing_req,
+            build_product_record(
+                url,
+                manifest_rec,
+                page,
+                extracted_fields,
+                missing_req,
+                meta,
             )
         )
 

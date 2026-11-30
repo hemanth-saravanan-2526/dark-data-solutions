@@ -26,12 +26,24 @@ _ALLOWED_DOWNLOADS = {
     "extracted_products.csv": "text/csv; charset=utf-8",
     "extracted_products.jsonl": "application/x-ndjson; charset=utf-8",
     "pdp_urls.txt": "text/plain; charset=utf-8",
+    "category_full_list.json": "application/json; charset=utf-8",
+    "sampling_audit.json": "application/json; charset=utf-8",
     "extraction_qa_report.json": "application/json; charset=utf-8",
     "listing_filters.json": "application/json; charset=utf-8",
     "fetch_manifest.jsonl": "application/x-ndjson; charset=utf-8",
     "failed_urls.txt": "text/plain; charset=utf-8",
     "run_summary.json": "application/json; charset=utf-8",
+    "dashboard_data.json": "application/json; charset=utf-8",
+    "dark_data_dashboard.html": "text/html; charset=utf-8",
+    "brand_approval_queue.csv": "text/csv; charset=utf-8",
 }
+_ALLOWED_WORKBOOKS = {
+    "1_BEFORE_Product_Audit.xlsx",
+    "2_BEFORE_Search_Audit.xlsx",
+    "3_AFTER_Enriched.xlsx",
+    "4_AFTER_Search_Simulated.xlsx",
+}
+_XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -80,6 +92,7 @@ def _list_runs(runs_root: Path) -> list[dict[str, Any]]:
                 "fetched_count": sum(1 for m in manifest if m.get("ok")),
                 "extracted_count": (qa or {}).get("total_pages", 0),
                 "has_csv": ctx.extracted_csv_path.exists(),
+                "has_dashboard": ctx.dashboard_html_path.exists() and ctx.dashboard_data_path.exists(),
                 "updated_at": datetime.fromtimestamp(d.stat().st_mtime, tz=timezone.utc).isoformat(),
             }
         )
@@ -191,6 +204,53 @@ class WebApp:
                 {"Content-Disposition": f'attachment; filename="{filename}"'},
             )
 
+        if len(parts) == 6 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "download" and parts[4] == "workbooks":
+            run_id, wb_name = parts[2], parts[5]
+            if not _RUN_ID_RE.match(run_id) or wb_name not in _ALLOWED_WORKBOOKS:
+                return _json_response(HTTPStatus.BAD_REQUEST, {"error": "Invalid run_id or workbook"})
+            target = (self.runs_root / run_id / "workbooks" / wb_name).resolve()
+            if not str(target).startswith(str(self.runs_root)) or not target.exists():
+                return _json_response(HTTPStatus.NOT_FOUND, {"error": "Workbook not found"})
+            return (
+                HTTPStatus.OK,
+                _XLSX_MIME,
+                target.read_bytes(),
+                {"Content-Disposition": f'attachment; filename="{wb_name}"'},
+            )
+
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "dashboard-data":
+            run_id = parts[2]
+            if not _RUN_ID_RE.match(run_id):
+                return _json_response(HTTPStatus.BAD_REQUEST, {"error": "Invalid run_id"})
+            ctx = RunContext(run_id=run_id, runs_root=self.runs_root)
+            if not ctx.dashboard_data_path.exists():
+                return _json_response(HTTPStatus.NOT_FOUND, {"error": "Phase 2 dashboard_data.json not generated yet"})
+            return (
+                HTTPStatus.OK,
+                "application/json; charset=utf-8",
+                ctx.dashboard_data_path.read_bytes(),
+                {},
+            )
+
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "dashboard.html":
+            run_id = parts[2]
+            if not _RUN_ID_RE.match(run_id):
+                return _json_response(HTTPStatus.BAD_REQUEST, {"error": "Invalid run_id"})
+            ctx = RunContext(run_id=run_id, runs_root=self.runs_root)
+            if not ctx.dashboard_html_path.exists():
+                return _json_response(HTTPStatus.NOT_FOUND, {"error": "Phase 2 dashboard HTML not generated yet"})
+            extra_headers = (
+                {"Content-Disposition": f'attachment; filename="{run_id}_dark_data_dashboard.html"'}
+                if "download=1" in (urlparse(raw_path).query or "")
+                else {}
+            )
+            return (
+                HTTPStatus.OK,
+                "text/html; charset=utf-8",
+                ctx.dashboard_html_path.read_bytes(),
+                extra_headers,
+            )
+
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "runs":
             detail = _load_run_detail(self.runs_root, parts[2])
             if detail is None:
@@ -226,6 +286,13 @@ class WebApp:
             concurrency = int(body.get("concurrency") or 2)
             limit = int(body["limit"]) if body.get("limit") else None
             expected_text = body.get("expected_text") or None
+            raw_core = body.get("core_product_types")
+            if isinstance(raw_core, str):
+                core_product_types = [t.strip() for t in raw_core.split(",") if t.strip()]
+            elif isinstance(raw_core, list):
+                core_product_types = [str(t).strip() for t in raw_core if str(t).strip()]
+            else:
+                core_product_types = []
 
             try:
                 job = self.job_manager.start_job(
@@ -236,6 +303,7 @@ class WebApp:
                     concurrency=concurrency,
                     limit=limit,
                     expected_text=expected_text,
+                    core_product_types=core_product_types,
                 )
             except (ValueError, FileNotFoundError) as exc:
                 return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
@@ -276,6 +344,27 @@ class WebApp:
                     "synthesis": syn.model_dump(),
                     "qa_report": qa.model_dump() if qa else None,
                 },
+            )
+
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "analyze":
+            run_id = parts[2]
+            if not _RUN_ID_RE.match(run_id):
+                return _json_response(HTTPStatus.BAD_REQUEST, {"error": "Invalid run_id"})
+            search_mode = body.get("search_mode") or "simulated"
+            if search_mode not in {"simulated", "live"}:
+                return _json_response(HTTPStatus.BAD_REQUEST, {"error": "search_mode must be simulated or live"})
+            gen_wb = bool(body.get("generate_workbooks", True))
+            try:
+                job = self.job_manager.start_phase2_job(
+                    run_id=run_id,
+                    search_mode=search_mode,
+                    generate_workbooks=gen_wb,
+                )
+            except (ValueError, FileNotFoundError) as exc:
+                return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return _json_response(
+                HTTPStatus.ACCEPTED,
+                {"job_id": job.job_id, "run_id": job.run_id, "status": job.status},
             )
 
         return _json_response(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {path}"})

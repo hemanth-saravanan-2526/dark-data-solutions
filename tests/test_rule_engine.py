@@ -225,3 +225,57 @@ def test_heading_list_specs_tabs_swatches_entities_and_fit_extraction():
     assert "polyester insulation" in (fields["warmth_and_insulation_evidence"] or "").lower()
     # Shipping & returns tab must NOT pollute product evidence zones
     assert "Free shipping" not in (fields["occasion_and_season_evidence"] or "")
+
+
+def test_embedded_product_state_json_pre_extractor_without_site_hardcoding():
+    html = """
+    <html>
+      <head>
+        <title>Freya flat ankle boot | Vagabond | Store</title>
+        <script type="application/ld+json">
+        {
+          "@type": "Product",
+          "name": "Freya flat ankle boot",
+          "brand": {"@type": "Brand", "name": "Vagabond"},
+          "sku": "210868967",
+          "offers": {"@type": "Offer", "price": "160.00", "priceCurrency": "GBP"}
+        }
+        </script>
+        <script>
+          window.store = window.store || {};
+          window.store.product = {
+            "id": 210868967,
+            "productType": {"id": 8589, "name": "Boots"},
+            "description": "<strong>Boots</strong> by Vagabond<ul><li>Zip-side fastening</li><li>Round toe</li></ul>",
+            "variants": [
+              {"colour": "Black", "brandSize": "UK 4"},
+              {"colour": "Dark Brown", "brandSize": "UK 5"}
+            ]
+          };
+          window.store.details = {
+            "sizeAndFit": "Sole height: 2.5cm",
+            "careInfo": "Wipe clean only",
+            "aboutMe": "Matte upper<br><br>Lining: 100% Textile, Sole: 100% Thermoplastic Polyurethane, Upper: 100% Leather."
+          };
+        </script>
+      </head>
+      <body><h1>Freya flat ankle boot</h1></body>
+    </html>
+    """
+    page = parse_html_page("https://store.example.com/vagabond/freya-boot/prd/210868967", html)
+    rules = load_rules(RULES_DIR / "apparel_outerwear.yaml")
+    fields, missing = evaluate_rules(page, rules)
+
+    assert missing == []
+    assert fields["retailer_product_type"] == "Boots"
+    assert fields["available_colours"] == ["Black", "Dark Brown"]
+    assert fields["sizes"] == ["UK 4", "UK 5"]
+    assert page.specifications["Sole height"] == "2.5cm"
+    assert page.specifications["Lining"] == "100% Textile"
+    assert page.specifications["Sole"] == "100% Thermoplastic Polyurethane"
+    assert page.specifications["Upper"] == "100% Leather"
+    assert page.specifications["Care"] == "Wipe clean only"
+    assert "Sole height: 2.5cm" in page.measurements
+    assert "Wipe clean only" in (fields["care_instructions"] or "")
+    assert "100% Leather" in (fields["material_composition"] or "")
+    assert "Zip-side fastening" in page.dark_data["product_bullets"]

@@ -1,0 +1,889 @@
+"""Stage 1 sampling eligibility rules (5a-5e) and audit logging (Rule 6)."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections import Counter
+from datetime import datetime, timezone
+from typing import Any, Callable
+from urllib.parse import urljoin, urlparse
+
+from bs4 import BeautifulSoup, Tag
+
+from darkdata_scraper.config import DiscoverySettings, RunContext
+from darkdata_scraper.discovery.pdp_classifier import (
+    PdpClassifier,
+    _extract_locale_prefix,
+    _registrable_host,
+    extract_product_id,
+)
+from darkdata_scraper.discovery.sampler import compute_target_ranks
+from darkdata_scraper.extraction.pre_extractors import ParsedPage, parse_html_page
+from darkdata_scraper.models import (
+    CatalogListItem,
+    FetchManifestRecord,
+    FetchResult,
+    ListingFilterFacet,
+    SampledProductMeta,
+    SamplingAuditReport,
+    SamplingPickRecord,
+    SamplingSkipRecord,
+)
+from darkdata_scraper.orchestrator.batch_runner import FetchClientProtocol, _save_html
+
+_COLOUR_MODIFIERS = frozenset(
+    {
+        "dark",
+        "light",
+        "pale",
+        "deep",
+        "bright",
+        "soft",
+        "washed",
+        "muted",
+        "rich",
+        "warm",
+        "cool",
+        "pastel",
+        "neon",
+        "metallic",
+        "matte",
+        "shiny",
+        "faded",
+    }
+)
+_BASE_COLOURS = frozenset(
+    {
+        "black",
+        "white",
+        "brown",
+        "tan",
+        "beige",
+        "cream",
+        "ecru",
+        "ivory",
+        "oatmeal",
+        "sand",
+        "taupe",
+        "stone",
+        "camel",
+        "khaki",
+        "olive",
+        "green",
+        "sage",
+        "emerald",
+        "forest",
+        "mint",
+        "lime",
+        "blue",
+        "navy",
+        "cobalt",
+        "indigo",
+        "teal",
+        "aqua",
+        "cyan",
+        "red",
+        "burgundy",
+        "wine",
+        "maroon",
+        "oxblood",
+        "rust",
+        "terracotta",
+        "pink",
+        "blush",
+        "rose",
+        "magenta",
+        "coral",
+        "orange",
+        "yellow",
+        "mustard",
+        "gold",
+        "silver",
+        "grey",
+        "gray",
+        "charcoal",
+        "slate",
+        "purple",
+        "lilac",
+        "lavender",
+        "plum",
+        "violet",
+        "chocolate",
+        "espresso",
+        "coffee",
+        "chestnut",
+        "cognac",
+        "mahogany",
+        "multi",
+        "multicolour",
+        "multicolor",
+        "leopard",
+        "animal",
+        "snake",
+        "neutral",
+    }
+)
+_ACCESSORY_NOUNS = frozenset(
+    {
+        "sock",
+        "socks",
+        "lace",
+        "laces",
+        "polish",
+        "cleaner",
+        "spray",
+        "insole",
+        "insoles",
+        "protector",
+        "brush",
+        "horn",
+        "bag",
+        "bags",
+        "care",
+    }
+)
+_ERROR_PAGE_PATTERNS = (
+    re.compile(r"\bpage\s+not\s+found\b", re.I),
+    re.compile(r"\b(?:404|item|product)\s+not\s+found\b", re.I),
+    re.compile(r"\bsorry,\s+we\s+couldn['’]?t\s+find\s+that\s+page\b", re.I),
+    re.compile(r"\bno\s+longer\s+available\b", re.I),
+    re.compile(r"\bthis\s+product\s+has\s+been\s+discontinued\b", re.I),
+    re.compile(r"\bthis\s+item\s+is\s+(?:no\s+longer\s+available|discontinued)\b", re.I),
+    re.compile(r"\bwe\s+could\s+not\s+find\s+(?:the|this)\s+product\b", re.I),
+)
+
+
+def _strip_subline_suffixes(brand_text: str, subline_suffixes: list[str]) -> str:
+    cleaned = re.sub(r"\s+", " ", (brand_text or "").strip(" -–|/"))
+    if not cleaned:
+        return ""
+    ordered_suffixes = sorted({s.strip() for s in subline_suffixes if s.strip()}, key=len, reverse=True)
+    changed = True
+    while changed and cleaned:
+        changed = False
+        for suf in ordered_suffixes:
+            pat = re.compile(rf"(?:\s+|[-–/|&]+)\b{re.escape(suf)}\b\.?$", re.I)
+            updated = pat.sub("", cleaned).strip(" -–|/")
+            if updated and updated != cleaned:
+                cleaned = updated
+                changed = True
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def build_known_brands_index(
+    raw_brands: list[str | None],
+    subline_suffixes: list[str],
+) -> list[str]:
+    """Build sorted unique base brand strings for dynamic catalog prefix collapsing."""
+    base_set: set[str] = set()
+    for rb in raw_brands:
+        if not rb:
+            continue
+        stripped = _strip_subline_suffixes(rb, subline_suffixes).lower()
+        if len(stripped) >= 2:
+            base_set.add(stripped)
+    return sorted(base_set, key=len)
+
+
+def canonicalize_brand(
+    raw_brand: str | None,
+    known_brands: list[str],
+    subline_suffixes: list[str],
+) -> str | None:
+    """
+    Normalize a brand string (Rule 5a) by stripping generic fit/range suffixes
+    and collapsing sub-lines onto shorter known base brands in the same catalog.
+    """
+    if not raw_brand or not raw_brand.strip():
+        return None
+    stripped = _strip_subline_suffixes(raw_brand, subline_suffixes).lower()
+    if not stripped:
+        return None
+    for base in known_brands:
+        if len(base) >= 3 and (stripped == base or stripped.startswith(f"{base} ")):
+            return base
+    return stripped
+
+
+def extract_dynamic_colours(listing_filters: list[ListingFilterFacet]) -> set[str]:
+    """Extract lowercase colour vocabulary dynamically from Page-1 listing filters."""
+    colours: set[str] = set()
+    for facet in listing_filters:
+        if any(k in facet.name.lower() for k in ("colour", "color", "shade")):
+            for opt in facet.options:
+                for tok in re.findall(r"[a-z]{3,}", opt.lower()):
+                    colours.add(tok)
+    return colours
+
+
+def normalize_style_key(
+    title: str | None,
+    url: str,
+    brand_canonical: str | None = None,
+    dynamic_colours: set[str] | None = None,
+) -> str:
+    """
+    Build a colour-agnostic style key (Rule 5b) so different colourways of the same
+    model collapse to the same key while distinct models keep unique keys.
+    """
+    colour_vocab = set(_BASE_COLOURS)
+    if dynamic_colours:
+        colour_vocab.update(c.lower() for c in dynamic_colours if c)
+
+    source = (title or "").strip()
+    if not source:
+        segs = [s for s in urlparse(url).path.strip("/").split("/") if s]
+        slug = segs[1] if len(segs) >= 3 and segs[-2].lower() in {"prd", "p", "pd", "item"} else (segs[-1] if segs else "")
+        source = re.sub(r"\.html?$", "", slug, flags=re.I)
+        source = re.sub(r"--?\d+(?:-\d+)?$", "", source)
+        source = source.replace("-", " ")
+
+    text = re.sub(r"\s+", " ", source).strip().lower()
+    if brand_canonical and text.startswith(f"{brand_canonical.lower()} "):
+        text = text[len(brand_canonical) :].strip(" -–|:")
+
+    # Strip trailing 'in <colour>' / '- <colour>' / ', <colour>' clauses
+    m_in = re.search(r"\s+(?:in|with|[-–,])\s+([a-z/& ]+)$", text)
+    if m_in:
+        tail_words = [w for w in re.split(r"[\s/&]+", m_in.group(1).strip()) if w]
+        if tail_words and all(w in colour_vocab or w in _COLOUR_MODIFIERS for w in tail_words):
+            text = text[: m_in.start()].strip()
+
+    tokens = re.findall(r"[a-z0-9]+", text)
+    kept: list[str] = []
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        nxt = tokens[idx + 1] if idx + 1 < len(tokens) else ""
+        if tok in _COLOUR_MODIFIERS and nxt in colour_vocab:
+            idx += 2
+            continue
+        if tok in colour_vocab:
+            idx += 1
+            continue
+        kept.append(tok)
+        idx += 1
+
+    key = " ".join(kept).strip()
+    return key or re.sub(r"[^a-z0-9]+", " ", text).strip() or url.lower()
+
+
+def _stem_variants(term: str) -> set[str]:
+    low = re.sub(r"\s+", " ", term.strip().lower())
+    if not low:
+        return set()
+    variants = {low}
+    if low.endswith("ies") and len(low) > 4:
+        variants.add(low[:-3] + "y")
+        variants.add(low[:-1])
+    elif low.endswith("y") and len(low) > 3 and low[-2] not in "aeiou":
+        variants.add(low[:-1] + "ies")
+    if low.endswith("es") and len(low) > 3:
+        variants.add(low[:-2])
+        variants.add(low[:-1])
+    elif low.endswith("s") and len(low) > 3:
+        variants.add(low[:-1])
+    else:
+        variants.add(low + "s")
+    return variants
+
+
+def matches_core_product_type(
+    text_sources: list[str | None],
+    core_types: list[str],
+) -> bool:
+    """
+    Check Rule 5c against user-supplied core product types using generic stem matching.
+    Returns True immediately if no core types were configured.
+    """
+    clean_types = [t.strip() for t in core_types if t and t.strip()]
+    if not clean_types:
+        return True
+
+    allowed_terms: set[str] = set()
+    for t in clean_types:
+        allowed_terms.update(_stem_variants(t))
+        for part in re.findall(r"[a-z]{3,}", t.lower()):
+            allowed_terms.update(_stem_variants(part))
+
+    blob = " ".join(
+        re.sub(r"[-_/]+", " ", str(s or "")).lower()
+        for s in text_sources
+        if s
+    )
+    if not blob.strip():
+        return False
+
+    # Reject accessory/care items whose primary title ends with an accessory noun not in core_types
+    first_title = re.sub(r"\s+", " ", str(text_sources[0] or "")).strip().lower()
+    if first_title:
+        title_before_color = re.split(r"\s+(?:in|with)\s+", first_title)[0].strip()
+        title_words = re.findall(r"[a-z]+", title_before_color)
+        if title_words and title_words[-1] in _ACCESSORY_NOUNS and title_words[-1] not in allowed_terms:
+            return False
+
+    for variant in sorted(allowed_terms, key=len, reverse=True):
+        if len(variant) < 3:
+            continue
+        if re.search(rf"\b{re.escape(variant)}\b", blob):
+            return True
+    return False
+
+
+def extract_pdp_brand(page: ParsedPage) -> str | None:
+    """Extract brand name from JSON-LD, meta tags, or product headers on a loaded PDP."""
+    for script in page.soup.find_all("script", type=re.compile(r"ld\+json", re.I)):
+        try:
+            payload = json.loads(script.string or "")
+        except json.JSONDecodeError:
+            continue
+        stack = [payload]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, list):
+                stack.extend(node)
+            elif isinstance(node, dict):
+                if str(node.get("@type") or "").lower() == "product":
+                    br = node.get("brand")
+                    if isinstance(br, dict) and br.get("name"):
+                        return str(br["name"]).strip()
+                    if isinstance(br, str) and br.strip():
+                        return br.strip()
+                for v in node.values():
+                    if isinstance(v, (dict, list)):
+                        stack.append(v)
+
+    for m_name in ("product:brand", "og:brand", "brand"):
+        meta = page.soup.find("meta", attrs={"property": m_name}) or page.soup.find("meta", attrs={"name": m_name})
+        if meta and meta.get("content") and str(meta["content"]).strip():
+            return str(meta["content"]).strip()
+
+    for pair in page.kv_pairs:
+        if pair.lower().startswith("brand="):
+            val = pair.split("=", 1)[1].strip()
+            if val:
+                return val
+
+    for sel in ("[itemprop='brand']", "[data-testid*='brand' i]", "[class*='product-brand' i]"):
+        el = page.soup.select_one(sel)
+        if el:
+            txt = re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip()
+            if txt and len(txt) <= 60:
+                return txt
+    return None
+
+
+def extract_pdp_product_type(page: ParsedPage) -> str | None:
+    """Extract product type / category hint from JSON-LD or breadcrumbs on a loaded PDP."""
+    parts: list[str] = []
+    for script in page.soup.find_all("script", type=re.compile(r"ld\+json", re.I)):
+        try:
+            payload = json.loads(script.string or "")
+        except json.JSONDecodeError:
+            continue
+        stack = [payload]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, list):
+                stack.extend(node)
+            elif isinstance(node, dict):
+                if str(node.get("@type") or "").lower() == "product" and node.get("category"):
+                    parts.append(str(node["category"]).strip())
+                for v in node.values():
+                    if isinstance(v, (dict, list)):
+                        stack.append(v)
+    if page.breadcrumbs:
+        parts.extend(page.breadcrumbs)
+    joined = " · ".join(dict.fromkeys(p for p in parts if p))
+    return joined or None
+
+
+def extract_swatch_product_ids(
+    soup: BeautifulSoup,
+    page_url: str,
+    own_product_id: str,
+    classifier: PdpClassifier,
+) -> set[str]:
+    """Detect sibling colour-variant product IDs linked in swatch controls on the PDP."""
+    swatches: set[str] = set()
+    containers = soup.select(
+        "[data-testid*='swatch' i], [data-testid*='colour' i], [data-testid*='color' i], "
+        "[class*='swatch' i], [class*='colour' i], [class*='color-selector' i]"
+    )
+    for box in containers:
+        for a in box.find_all("a", href=True):
+            norm = classifier.normalize_url(a["href"])
+            if not norm:
+                continue
+            pid = extract_product_id(norm, a).lower()
+            if pid and pid != own_product_id.lower():
+                swatches.add(pid)
+    return swatches
+
+
+def _has_product_details(page: ParsedPage) -> bool:
+    dd = page.dark_data or {}
+    if (dd.get("description_text") or "").strip():
+        return True
+    if dd.get("product_bullets") or dd.get("accordions"):
+        return True
+    if page.specifications or page.kv_pairs or page.composition:
+        return True
+    if page.measurements or page.fit_and_sizing_notes:
+        return True
+    for sc in page.soup.find_all("script", type=re.compile(r"ld\+json", re.I)):
+        try:
+            data = json.loads(sc.string or "")
+        except json.JSONDecodeError:
+            continue
+        txt = json.dumps(data)
+        if '"Product"' in txt and ('"description"' in txt or '"offers"' in txt or '"sku"' in txt):
+            return True
+    return False
+
+
+def verify_pdp_page_loads(
+    candidate: CatalogListItem,
+    category_url: str,
+    classifier: PdpClassifier,
+    fetch_client: FetchClientProtocol,
+    run_id: str,
+) -> tuple[bool, str, str, ParsedPage | None, FetchResult | None]:
+    """Verify Rule 5e on a candidate PDP via the active fetcher."""
+    res = fetch_client.fetch_url(candidate.url, run_id=run_id)
+    if not res.ok or not res.html_content:
+        code = res.upstream_status_code or res.http_status
+        return (
+            False,
+            "5e_page_load",
+            f"Fetch failed ({res.agent_result}, status={code or '-'})",
+            None,
+            res,
+        )
+
+    if res.upstream_status_code in {404, 410} or (res.upstream_status_code and res.upstream_status_code >= 500):
+        return False, "5e_page_load", f"Upstream HTTP {res.upstream_status_code}", None, res
+
+    final_url = res.final_url or candidate.url
+    exp_parsed = urlparse(category_url)
+    act_parsed = urlparse(final_url)
+    if act_parsed.netloc and _registrable_host(act_parsed.netloc) != _registrable_host(exp_parsed.netloc):
+        return False, "5e_page_load", f"Wrong store host ({act_parsed.netloc})", None, res
+
+    exp_locale = _extract_locale_prefix(exp_parsed.path)
+    act_locale = _extract_locale_prefix(act_parsed.path)
+    if exp_locale and act_locale and exp_locale != act_locale:
+        return False, "5e_page_load", f"Wrong country store locale ({act_locale} != {exp_locale})", None, res
+
+    act_path_key = (act_parsed.path or "/").rstrip("/").lower() or "/"
+    if act_path_key == "/" or act_path_key == classifier.base_path or any(tok in act_path_key for tok in ("/search", "/not-found", "/404")):
+        return False, "5e_page_load", f"Redirected off PDP to {act_parsed.path}", None, res
+
+    final_norm = classifier.normalize_url(final_url) or final_url
+    final_pid = extract_product_id(final_norm)
+    cand_pid = candidate.product_id
+    # Guard against redirects to a completely different product ID (only when both are concrete IDs, not flat slugs)
+    if (
+        re.search(r"\d", cand_pid)
+        and re.search(r"\d", final_pid)
+        and final_pid.lower() != cand_pid.lower()
+    ):
+        return False, "5e_page_load", f"Redirected to different product ID ({final_pid} != {cand_pid})", None, res
+
+    page = parse_html_page(final_norm, res.html_content)
+    head_title = (page.title or "").strip()
+    h1_el = page.soup.find("h1")
+    h1_txt = h1_el.get_text(" ", strip=True) if h1_el else ""
+    body_sample = re.sub(r"\s+", " ", (page.soup.body.get_text(" ", strip=True) if page.soup.body else ""))[:1800]
+    probe_txt = f"{head_title} | {h1_txt} | {body_sample}"
+    for pat in _ERROR_PAGE_PATTERNS:
+        m = pat.search(probe_txt)
+        if m:
+            return False, "5e_page_load", f"Error or discontinued page ('{m.group(0)}')", page, res
+
+    if not _has_product_details(page):
+        return False, "5e_page_load", "Missing PDP description and product details", page, res
+
+    return True, "", "ok", page, res
+
+
+def _segment_candidate_order(target_rank: int, seg_start: int, seg_end: int) -> list[int]:
+    if seg_start > seg_end:
+        return []
+    clamped = max(seg_start, min(target_rank, seg_end))
+    return list(range(clamped, seg_end + 1)) + list(range(seg_start, clamped))
+
+
+def _record_verified_fetch(
+    run_ctx: RunContext,
+    url: str,
+    fetch_res: FetchResult,
+) -> None:
+    if not fetch_res.ok or fetch_res.html_content is None:
+        return
+    run_ctx.ensure_dirs()
+    rel_path = _save_html(run_ctx, url, fetch_res.html_content, compress=False)
+    manifest_rec = FetchManifestRecord(
+        url=url,
+        ok=True,
+        agent_result=fetch_res.agent_result,
+        strategy=fetch_res.strategy,
+        attempts=fetch_res.attempts,
+        http_status=fetch_res.http_status,
+        upstream_status_code=fetch_res.upstream_status_code,
+        final_url=fetch_res.final_url,
+        service=fetch_res.service,
+        tat_ms=fetch_res.tat_ms,
+        fetched_ip=fetch_res.fetched_ip,
+        content_length=fetch_res.content_length or len(fetch_res.html_content),
+        content_encoding=fetch_res.content_encoding,
+        truncated=fetch_res.truncated,
+        permanent_failure=False,
+        html_path=rel_path,
+        error=None,
+        timestamp=datetime.now(timezone.utc).isoformat(),
+    )
+    with run_ctx.fetch_manifest_path.open("a", encoding="utf-8") as mf:
+        mf.write(manifest_rec.model_dump_json() + "\n")
+
+
+def select_eligible_25(
+    *,
+    catalog_items: list[CatalogListItem],
+    sponsored_items: list[CatalogListItem],
+    raw_items_count: int,
+    duplicates_removed: int,
+    listing_filters: list[ListingFilterFacet],
+    category_url: str,
+    resolved_sorted_url: str,
+    sort_source: Any,
+    classifier: PdpClassifier,
+    settings: DiscoverySettings,
+    run_ctx: RunContext,
+    pdp_verifier_client: FetchClientProtocol | None = None,
+    on_event: Callable[[str], None] | None = None,
+) -> tuple[list[SampledProductMeta], SamplingAuditReport]:
+    """
+    Execute Rules 4, 5 (5a-5e), and 6 around the unchanged sampler formula.
+    Returns (sampled_products_meta, sampling_audit_report).
+    """
+    def _emit(msg: str) -> None:
+        if on_event is not None:
+            on_event(msg)
+
+    n_unique = len(catalog_items)
+    cutoff_c = (int(round(settings.best_seller_ratio * 100)) * n_unique) // 100
+    slots = compute_target_ranks(
+        n_unique,
+        sample_size=settings.sample_size,
+        best_seller_pct=int(round(settings.best_seller_ratio * 100)),
+        best_seller_count=settings.best_seller_count,
+        long_tail_count=settings.long_tail_count,
+    )
+
+    known_brands = build_known_brands_index(
+        [it.brand_raw for it in catalog_items],
+        settings.brand_subline_suffixes,
+    )
+    dynamic_colours = extract_dynamic_colours(listing_filters)
+    by_rank: dict[int, CatalogListItem] = {it.rank: it for it in catalog_items}
+
+    skips: list[SamplingSkipRecord] = [
+        SamplingSkipRecord(
+            url=sp.url,
+            product_id=sp.product_id,
+            rule="5d_sponsored",
+            reason="Sponsored or ad tile excluded from organic catalog",
+        )
+        for sp in sponsored_items
+    ]
+    picks: list[SamplingPickRecord] = []
+    sampled: list[SampledProductMeta] = []
+
+    picked_ids: set[str] = set()
+    picked_swatch_ids: set[str] = set()
+    picked_style_keys: set[str] = set()
+    brand_counts: Counter[str] = Counter()
+    verify_cache: dict[str, tuple[bool, str, str, ParsedPage | None, FetchResult | None]] = {}
+
+    can_verify_live = pdp_verifier_client is not None and settings.enforce_page_load_check
+
+    for slot in slots:
+        if slot.segment == "Best seller" and n_unique > settings.sample_size:
+            seg_start, seg_end = 1, max(1, cutoff_c)
+        elif slot.segment == "Long tail" and n_unique > settings.sample_size and cutoff_c < n_unique:
+            seg_start, seg_end = cutoff_c + 1, n_unique
+        else:
+            seg_start, seg_end = 1, n_unique
+
+        order = _segment_candidate_order(slot.rank, seg_start, seg_end)
+        chosen: tuple[CatalogListItem, str | None, str, str | None, bool, ParsedPage | None, FetchResult | None] | None = None
+
+        search_passes: list[tuple[list[int], bool]] = [
+            (order, False),
+            (order, True),
+        ]
+        if seg_start > 1 or seg_end < n_unique:
+            full_order = list(range(seg_end + 1, n_unique + 1)) + list(range(1, seg_start))
+            search_passes.append((full_order, True))
+
+        for pass_order, relax_brand_cap in search_passes:
+            if relax_brand_cap and pass_order is order:
+                _emit(
+                    f"Slot #{slot.sample_index} ({slot.segment}): relaxing max {settings.max_per_brand}/brand cap after segment scan"
+                )
+            for cand_rank in pass_order:
+                cand = by_rank.get(cand_rank)
+                if cand is None:
+                    continue
+                pid_low = cand.product_id.lower()
+                if pid_low in picked_ids:
+                    continue
+
+                if cand.sponsored:
+                    skips.append(
+                        SamplingSkipRecord(
+                            target_sample_index=slot.sample_index,
+                            target_rank=slot.rank,
+                            skipped_rank=cand.rank,
+                            product_id=cand.product_id,
+                            url=cand.url,
+                            rule="5d_sponsored",
+                            reason="Sponsored tile",
+                        )
+                    )
+                    continue
+
+                if pid_low in picked_swatch_ids:
+                    skips.append(
+                        SamplingSkipRecord(
+                            target_sample_index=slot.sample_index,
+                            target_rank=slot.rank,
+                            skipped_rank=cand.rank,
+                            product_id=cand.product_id,
+                            url=cand.url,
+                            rule="5b_duplicate_style",
+                            reason="Sibling colourway linked from already-picked PDP swatch",
+                        )
+                    )
+                    continue
+
+                b_canon = canonicalize_brand(
+                    cand.brand_raw, known_brands, settings.brand_subline_suffixes
+                )
+                if not relax_brand_cap and b_canon and brand_counts[b_canon] >= settings.max_per_brand:
+                    skips.append(
+                        SamplingSkipRecord(
+                            target_sample_index=slot.sample_index,
+                            target_rank=slot.rank,
+                            skipped_rank=cand.rank,
+                            product_id=cand.product_id,
+                            url=cand.url,
+                            rule="5a_brand_cap",
+                            reason=f"Brand '{b_canon}' already has {brand_counts[b_canon]}/{settings.max_per_brand} picks",
+                        )
+                    )
+                    continue
+
+                s_key = normalize_style_key(cand.title, cand.url, b_canon, dynamic_colours)
+                if s_key in picked_style_keys:
+                    skips.append(
+                        SamplingSkipRecord(
+                            target_sample_index=slot.sample_index,
+                            target_rank=slot.rank,
+                            skipped_rank=cand.rank,
+                            product_id=cand.product_id,
+                            url=cand.url,
+                            rule="5b_duplicate_style",
+                            reason=f"Repeated style key '{s_key}' in another colour",
+                        )
+                    )
+                    continue
+
+                if not matches_core_product_type([cand.title, cand.url], settings.core_product_types):
+                    skips.append(
+                        SamplingSkipRecord(
+                            target_sample_index=slot.sample_index,
+                            target_rank=slot.rank,
+                            skipped_rank=cand.rank,
+                            product_id=cand.product_id,
+                            url=cand.url,
+                            rule="5c_non_core_product_type",
+                            reason=f"Title/URL does not match core product types {settings.core_product_types}",
+                        )
+                    )
+                    continue
+
+                parsed_page: ParsedPage | None = None
+                fetch_res: FetchResult | None = None
+                pdp_type: str | None = None
+                raw_brand_final = cand.brand_raw
+
+                if can_verify_live and pdp_verifier_client is not None:
+                    if cand.url not in verify_cache:
+                        verify_cache[cand.url] = verify_pdp_page_loads(
+                            cand,
+                            category_url,
+                            classifier,
+                            pdp_verifier_client,
+                            run_ctx.run_id,
+                        )
+                    ok_5e, rule_5e, reason_5e, parsed_page, fetch_res = verify_cache[cand.url]
+                    if not ok_5e:
+                        skips.append(
+                            SamplingSkipRecord(
+                                target_sample_index=slot.sample_index,
+                                target_rank=slot.rank,
+                                skipped_rank=cand.rank,
+                                product_id=cand.product_id,
+                                url=cand.url,
+                                rule=rule_5e,
+                                reason=reason_5e,
+                            )
+                        )
+                        continue
+
+                    if parsed_page is not None:
+                        pdp_brand = extract_pdp_brand(parsed_page)
+                        if pdp_brand:
+                            raw_brand_final = pdp_brand
+                            pdp_b_norm = _strip_subline_suffixes(
+                                pdp_brand, settings.brand_subline_suffixes
+                            ).lower()
+                            if pdp_b_norm and pdp_b_norm not in known_brands:
+                                known_brands = sorted([*known_brands, pdp_b_norm], key=len)
+                            b_canon = canonicalize_brand(
+                                pdp_brand, known_brands, settings.brand_subline_suffixes
+                            )
+                        if not relax_brand_cap and b_canon and brand_counts[b_canon] >= settings.max_per_brand:
+                            skips.append(
+                                SamplingSkipRecord(
+                                    target_sample_index=slot.sample_index,
+                                    target_rank=slot.rank,
+                                    skipped_rank=cand.rank,
+                                    product_id=cand.product_id,
+                                    url=cand.url,
+                                    rule="5a_brand_cap",
+                                    reason=f"PDP brand '{b_canon}' already has {brand_counts[b_canon]}/{settings.max_per_brand} picks",
+                                )
+                            )
+                            continue
+
+                        h1_el = parsed_page.soup.find("h1")
+                        pdp_title = (h1_el.get_text(" ", strip=True) if h1_el else None) or cand.title
+                        s_key = normalize_style_key(pdp_title, cand.url, b_canon, dynamic_colours)
+                        if s_key in picked_style_keys:
+                            skips.append(
+                                SamplingSkipRecord(
+                                    target_sample_index=slot.sample_index,
+                                    target_rank=slot.rank,
+                                    skipped_rank=cand.rank,
+                                    product_id=cand.product_id,
+                                    url=cand.url,
+                                    rule="5b_duplicate_style",
+                                    reason=f"PDP title style '{s_key}' duplicates an already-picked product",
+                                )
+                            )
+                            continue
+
+                        pdp_type = extract_pdp_product_type(parsed_page)
+                        if not matches_core_product_type(
+                            [pdp_title, cand.title, pdp_type, cand.url],
+                            settings.core_product_types,
+                        ):
+                            skips.append(
+                                SamplingSkipRecord(
+                                    target_sample_index=slot.sample_index,
+                                    target_rank=slot.rank,
+                                    skipped_rank=cand.rank,
+                                    product_id=cand.product_id,
+                                    url=cand.url,
+                                    rule="5c_non_core_product_type",
+                                    reason=f"PDP type ({pdp_type or '-'}) does not match core types {settings.core_product_types}",
+                                )
+                            )
+                            continue
+
+                chosen = (cand, b_canon, s_key, pdp_type, relax_brand_cap, parsed_page, fetch_res)
+                break
+            if chosen is not None:
+                break
+
+        if chosen is None:
+            _emit(f"Warning: no eligible product left in {slot.segment} for target rank #{slot.rank}")
+            continue
+
+        cand, b_canon, s_key, pdp_type, relaxed_flag, parsed_page, fetch_res = chosen
+        picked_ids.add(cand.product_id.lower())
+        picked_style_keys.add(s_key)
+        if b_canon:
+            brand_counts[b_canon] += 1
+        if parsed_page is not None:
+            picked_swatch_ids.update(
+                extract_swatch_product_ids(
+                    parsed_page.soup,
+                    fetch_res.final_url or cand.url if fetch_res else cand.url,
+                    cand.product_id,
+                    classifier,
+                )
+            )
+        if fetch_res is not None and fetch_res.ok and fetch_res.html_content:
+            _record_verified_fetch(run_ctx, cand.url, fetch_res)
+
+        if cand.rank != slot.rank:
+            _emit(
+                f"Sample #{slot.sample_index} ({slot.segment}): target #{slot.rank} -> picked #{cand.rank} ({cand.title or cand.product_id})"
+            )
+
+        picks.append(
+            SamplingPickRecord(
+                sample_index=slot.sample_index,
+                target_rank=slot.rank,
+                picked_rank=cand.rank,
+                segment=slot.segment,
+                product_id=cand.product_id,
+                url=cand.url,
+                brand_raw=cand.brand_raw,
+                brand_canonical=b_canon,
+                style_key=s_key,
+                product_type=pdp_type,
+                brand_cap_relaxed=relaxed_flag,
+            )
+        )
+        sampled.append(
+            SampledProductMeta(
+                sample_index=slot.sample_index,
+                rank=cand.rank,
+                target_rank=slot.rank,
+                segment=slot.segment,
+                url=cand.url,
+                product_id=cand.product_id,
+                brand_canonical=b_canon,
+                style_key=s_key,
+                listing_page=cand.listing_page,
+                position_on_page=cand.position_on_page,
+                listing_title=cand.title,
+                listing_price=cand.price,
+                listing_review_count=cand.review_count,
+                total_catalog_products=n_unique,
+                discovery_strategy=settings.full_list_capture and "full_list" or "page_jump",
+            )
+        )
+
+    report = SamplingAuditReport(
+        captured_at=datetime.now(timezone.utc).isoformat(),
+        category_url=category_url,
+        resolved_sorted_url=resolved_sorted_url,
+        sort_source=sort_source,
+        core_product_types=list(settings.core_product_types),
+        max_per_brand=settings.max_per_brand,
+        raw_items_crawled=raw_items_count,
+        duplicates_removed_by_product_id=duplicates_removed,
+        n=n_unique,
+        c=cutoff_c,
+        targets=slots,
+        picks=picks,
+        skips=skips,
+    )
+    return sampled, report

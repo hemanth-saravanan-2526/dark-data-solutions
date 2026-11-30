@@ -304,3 +304,77 @@ def test_hybrid_synthesis_end_to_end_and_cache_reuse(tmp_path: Path):
     assert len(responses.calls) == 1
     assert qa_cached.llm_synthesis_status == "cached_override"
     assert qa_cached.site_rules_used == "trailgear.example.com.yaml"
+
+
+def test_sanitizer_blocks_non_kv_specifications_and_coerces_list_safely(tmp_path: Path):
+    from darkdata_scraper.extraction.content_extractor import build_product_record
+
+    # 1. validate_and_sanitize_override drops css_all / css for specifications
+    soup = parse_html_page("https://shop.example.com/prd/1", "<html><body><ul><li>Zip fastening</li></ul></body></html>").soup
+    sanitized = validate_and_sanitize_override(
+        {
+            "notes": "bad spec list",
+            "spec_kv_rules": [],
+            "fields": {
+                "specifications": {"sources": [{"type": "css_all", "selector": "ul li"}]},
+                "sizes": {"sources": [{"type": "css_all", "selector": "ul li"}]},
+            },
+        },
+        [soup],
+    )
+    assert "specifications" not in sanitized["fields"]
+    assert "sizes" in sanitized["fields"]
+
+    # 2. Even if an older/hand-edited rule passes list[str] into specifications, build_product_record coerces safely
+    page = parse_html_page(
+        "https://shop.example.com/prd/1",
+        "<html><head><title>Boot | Shop</title></head><body><h1>Boot</h1></body></html>",
+    )
+    rec = build_product_record(
+        "https://shop.example.com/prd/1",
+        {"html_path": "raw_html/001.html", "final_url": "https://shop.example.com/prd/1"},
+        page,
+        {
+            "product_name": "Boot",
+            "specifications": ["Heel Height: Low block heel", "Zip-side fastening", "Round toe"],
+        },
+        [],
+        {"sample_index": 1},
+    )
+    assert rec.specifications == {"Heel Height": "Low block heel"}
+    assert "Zip-side fastening" in rec.dark_data["product_bullets"]
+    assert "Round toe" in rec.dark_data["product_bullets"]
+    assert "Heel Height=Low block heel" in rec.kv_pairs
+
+
+def test_prune_preserves_late_script_details_and_blocks_brittle_text_xpaths():
+    big_padding = '"filler": "' + ("x" * 5200) + '",'
+    late_script_html = (
+        '<html><body><script id="appState">window.__STATE__ = {"sku":"123",'
+        + big_padding
+        + '"sizeAndFit":"Heel height: 5cm","careInfo":"Wipe clean","aboutMe":"Upper: 100% Leather"};</script>'
+        '<div data-testid="specs">Details</div></body></html>'
+    )
+    pruned = prune_html_for_llm(late_script_html)
+    joined = " ".join(s["snippet"] for s in pruned["data_scripts"])
+    assert "sizeAndFit" in joined
+    assert "careInfo" in joined
+    assert "aboutMe" in joined
+
+    soup = parse_html_page("https://shop.example.com/prd/1", late_script_html).soup
+    sanitized = validate_and_sanitize_override(
+        {
+            "notes": "reject brittle text xpath",
+            "fields": {
+                "care_instructions": {
+                    "sources": [
+                        {"type": "xpath", "expr": '//div[contains(normalize-space(text()), "Treat with")][1]'},
+                        {"type": "xpath", "expr": '//div[@data-testid="specs"]'},
+                    ]
+                }
+            },
+        },
+        [soup],
+    )
+    kept_exprs = [s["expr"] for s in sanitized["fields"]["care_instructions"]["sources"]]
+    assert kept_exprs == ['//div[@data-testid="specs"]']

@@ -69,3 +69,35 @@ def test_dual_id_double_dash_pdp_vs_category_urls():
     ):
         is_pdp, _, _ = clf.classify(non_pdp)
         assert not is_pdp, f"Expected non-PDP rejection for {non_pdp}"
+
+
+def test_rejects_same_listing_and_pagination_links_and_allows_brand_slugs():
+    base = "https://www.retailer.example.com/women/shoes/boots/cat/?cid=6455"
+    clf = PdpClassifier(base, DiscoverySettings())
+
+    # Same listing path or pagination query param wrapped inside a container with an image + price must still be rejected
+    html = """
+    <html><body>
+      <div class="wrapper">
+        <img src="thumb.jpg"/><span>$89.00</span>
+        <a id="same" href="/women/shoes/boots/cat?cid=6455&page=5">Page 5</a>
+        <a id="queryp" href="/women/shoes/boots?p=2">Next List</a>
+        <div class="pagination-bar"><a id="pagdom" href="/brand/item-page-only">2</a></div>
+      </div>
+    </body></html>
+    """
+    soup = BeautifulSoup(html, "lxml")
+    for aid in ("same", "queryp", "pagdom"):
+        a = soup.find("a", id=aid)
+        ok, _, reason = clf.classify(a["href"], anchor_tag=a)
+        assert not ok, f"Expected pagination/same-listing rejection for {aid}, got ok with {reason}"
+
+    # Brand path slug '/na-kd/...' must NOT be rejected as cross_locale, whereas '/en-ae/...' MUST be rejected
+    brand_html = '<article><img src="b.jpg"><a href="/na-kd/na-kd-ankle-boot/prd/998877">Boot</a><span>£65.00</span></article>'
+    brand_anchor = BeautifulSoup(brand_html, "lxml").find("a")
+    ok_brand, norm_brand, reason_brand = clf.classify(brand_anchor["href"], anchor_tag=brand_anchor)
+    assert ok_brand, f"Expected /na-kd brand slug to pass locale check, got {reason_brand}"
+    assert norm_brand == "https://www.retailer.example.com/na-kd/na-kd-ankle-boot/prd/998877"
+
+    ok_loc, _, reason_loc = clf.classify("/en-ae/na-kd/na-kd-ankle-boot/prd/998877", anchor_tag=brand_anchor)
+    assert not ok_loc and reason_loc == "cross_locale:en-ae"

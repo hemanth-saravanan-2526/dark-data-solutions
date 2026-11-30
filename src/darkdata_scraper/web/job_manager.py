@@ -50,14 +50,16 @@ class JobLogEntry(BaseModel):
 class ScrapeJobState(BaseModel):
     job_id: str
     run_id: str
-    url: str
-    mode: Literal["live", "mock"]
-    rules: str
+    kind: Literal["scrape", "analyze"] = "scrape"
+    url: str = ""
+    mode: str = "live"
+    rules: str = "apparel_outerwear.yaml"
     concurrency: int = 2
     limit: int | None = None
     expected_text: str | None = None
+    core_product_types: list[str] = Field(default_factory=list)
     status: Literal["queued", "running", "completed", "failed"] = "queued"
-    current_stage: Literal["discover", "fetch", "extract", "done"] = "discover"
+    current_stage: str = "discover"
     stages: dict[str, dict[str, Any]] = Field(
         default_factory=lambda: {
             "discover": {"status": "pending", "summary": None},
@@ -141,6 +143,7 @@ class JobManager:
         concurrency: int = 2,
         limit: int | None = None,
         expected_text: str | None = None,
+        core_product_types: list[str] | None = None,
     ) -> ScrapeJobState:
         rules_path = resolve_rules_path(rules)
         run_ctx = RunContext(run_id=run_id, runs_root=self.runs_root)
@@ -155,6 +158,7 @@ class JobManager:
             concurrency=max(1, min(8, concurrency)),
             limit=limit,
             expected_text=expected_text,
+            core_product_types=[t.strip() for t in (core_product_types or []) if t and t.strip()],
         )
         with self._lock:
             self._jobs[job_id] = job
@@ -192,13 +196,15 @@ class JobManager:
                 )
                 fetch_client = OrchestratorClient(orch_cfg)
 
-            # Stage 1: Discover ~25 stratified PDPs + Page-1 filters
+            # Stage 1: Full sorted list -> dedup by ID -> 25 eligible stratified PDPs
             discovery_res = discover_pdp_links(
                 job.url,
                 run_ctx,
                 listing_fetcher,
                 profile,
                 expected_text=job.expected_text,
+                core_product_types=job.core_product_types or None,
+                pdp_verifier_client=fetch_client,
                 on_event=lambda msg: self._append_log(job_id, "discover", msg),
             )
             if discovery_res.sampled_count == 0:
@@ -214,13 +220,16 @@ class JobManager:
                 {
                     "sampled_count": discovery_res.sampled_count,
                     "total_products_detected": discovery_res.total_products_detected,
+                    "cutoff_c": discovery_res.cutoff_c,
+                    "duplicates_removed": discovery_res.duplicates_removed,
+                    "skips_count": discovery_res.skips_count,
                     "traversal_mode": discovery_res.traversal_mode,
                     "sort_source": discovery_res.sort_resolution.sort_source,
                     "filter_facets_count": discovery_res.filter_facets_count,
                 },
             )
 
-            # Stage 2: Fetch PDP HTMLs via Orchestrator
+            # Stage 2: Fetch remaining PDP HTMLs via Orchestrator (reuses Stage 1 Check-5e cached HTMLs)
             pdp_urls = load_urls_from_txt(run_ctx.pdp_urls_path)
             target_total = min(len(pdp_urls), job.limit) if job.limit else len(pdp_urls)
             self._update_job(job_id, current_stage="fetch", fetch_done=0, fetch_total=target_total)
@@ -246,9 +255,21 @@ class JobManager:
                 run_ctx,
                 fetch_client,
                 orch_cfg,
+                resume=run_ctx.fetch_manifest_path.exists(),
                 limit=job.limit,
                 on_progress=_on_fetch_progress,
             )
+            self._update_job(
+                job_id,
+                fetch_done=min(target_total, fetch_summary.skipped_resume + fetch_summary.succeeded),
+                fetch_total=target_total,
+            )
+            if fetch_summary.skipped_resume:
+                self._append_log(
+                    job_id,
+                    "fetch",
+                    f"Reused {fetch_summary.skipped_resume} verified PDP HTMLs already cached during Stage 1 Check 5e.",
+                )
             self._set_stage(job_id, "fetch", "done", fetch_summary.model_dump())
 
             # Stage 3: Offline Content Extraction (+ Layer 2 LLM Rule Synthesis if needed)
@@ -325,3 +346,79 @@ class JobManager:
                 run_ctx.extraction_qa_path.read_text(encoding="utf-8")
             )
         return syn, qa
+
+    def start_phase2_job(
+        self,
+        *,
+        run_id: str,
+        search_mode: Literal["simulated", "live"] = "simulated",
+        generate_workbooks: bool = True,
+    ) -> ScrapeJobState:
+        """Launch Phase 2 Dark Data analysis in a background thread for an existing run."""
+        run_ctx = RunContext(run_id=run_id, runs_root=self.runs_root)
+        if not run_ctx.run_dir.exists() or not run_ctx.extracted_jsonl_path.exists():
+            raise FileNotFoundError(
+                f"Run '{run_id}' has no extracted products yet. Run Stage 1-3 first."
+            )
+
+        job_id = uuid.uuid4().hex[:12]
+        job = ScrapeJobState(
+            job_id=job_id,
+            run_id=run_ctx.run_id,
+            kind="analyze",
+            url=str(run_ctx.run_dir),
+            mode=search_mode,
+            rules="",
+            current_stage="analyze",
+            stages={
+                "analyze": {"status": "pending", "summary": None},
+            },
+        )
+        with self._lock:
+            self._jobs[job_id] = job
+            snapshot = job.model_copy(deep=True)
+
+        worker = threading.Thread(
+            target=self._run_phase2_worker,
+            args=(job_id, run_ctx, search_mode, generate_workbooks),
+            daemon=True,
+        )
+        worker.start()
+        return snapshot
+
+    def _run_phase2_worker(
+        self,
+        job_id: str,
+        run_ctx: RunContext,
+        search_mode: str,
+        generate_workbooks: bool,
+    ) -> None:
+        from darkdata_scraper.phase2.pipeline import run_phase2_analysis
+
+        self._update_job(job_id, status="running", current_stage="analyze")
+        self._set_stage(job_id, "analyze", "running")
+        self._append_log(job_id, "phase2", f"Starting Phase 2 analysis for {run_ctx.run_id} (search_mode={search_mode})")
+        try:
+            dataset = run_phase2_analysis(
+                run_ctx,
+                search_mode=search_mode,
+                generate_workbooks=generate_workbooks,
+                on_event=lambda msg: self._append_log(job_id, "phase2", msg),
+            )
+            self._set_stage(
+                job_id,
+                "analyze",
+                "done",
+                {
+                    "retailer": dataset.meta.retailer_name,
+                    "category": dataset.meta.category_name,
+                    "kpi1": dataset.summary_metrics.get("kpi1"),
+                    "pilot_lift": dataset.summary_metrics.get("pilot_lift"),
+                },
+            )
+            self._update_job(job_id, status="completed", current_stage="done")
+        except Exception as exc:
+            err_msg = str(exc)
+            self._set_stage(job_id, "analyze", "failed", {"error": err_msg})
+            self._append_log(job_id, "phase2", f"Phase 2 failed: {err_msg}", level="error")
+            self._update_job(job_id, status="failed", error=err_msg)

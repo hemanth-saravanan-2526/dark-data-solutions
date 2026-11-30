@@ -13,7 +13,6 @@ from darkdata_scraper.models import SortResolution
 _SORT_PRIORITIES: list[tuple[int, re.Pattern[str]]] = [
     (1, re.compile(r"\bbest[\s_-]*sell(?:er|ing|ers)?\b|\btop[\s_-]*sell", re.I)),
     (2, re.compile(r"\bpopular(?:ity)?\b|\bmost[\s_-]*popular\b|\btrending\b", re.I)),
-    (3, re.compile(r"\bfeatured\b|\brecommended\b|\btop[\s_-]*rated\b", re.I)),
 ]
 
 
