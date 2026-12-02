@@ -324,12 +324,12 @@ def validate_and_sanitize_override(
     }
 
 
-_SYSTEM_PROMPT = """You are a senior web-scraping rule engineer generating declarative extraction overrides for e-commerce Product Detail Pages (PDPs).
+_SYSTEM_PROMPT = """You are a senior web-scraping rule engineer generating declarative extraction overrides for e-commerce Product Detail Pages (PDPs) across ANY retail vertical (apparel, footwear, electronics, beauty, homeware, sporting goods, accessories, etc.).
 Return ONLY a valid JSON object (no markdown prose) with this schema:
 {
-  "notes": "short 1-line summary of the DOM/script pattern discovered",
+  "notes": "short 1-line summary of the category/DOM/script pattern discovered",
   "spec_kv_rules": [
-    {"container": "CSS selector for each spec row", "key_selector": "CSS relative to container", "value_selector": "CSS relative to container"}
+    {"container": "CSS selector for each spec/attribute row", "key_selector": "CSS relative to container", "value_selector": "CSS relative to container"}
   ],
   "fields": {
     "<field_name>": {
@@ -348,15 +348,15 @@ Allowed source types ONLY (never emit "custom"):
 - {"type": "meta", "name": "og:title"}
 - {"type": "xpath", "expr": "..."}
 - {"type": "regex", "pattern": "..."}
-- {"type": "spec_table", "key_contains": ["material", "fabric"], "join_all": true}
+- {"type": "spec_table", "key_contains": ["material", "weight", "dimensions", "fabric"], "join_all": true}
 - {"type": "evidence_regex", "patterns": ["..."]}
 
 STRICT FIELD TYPE CONSTRAINTS:
 - `specifications` MUST produce a `dict[str, str]` (use `spec_kv_rules` or `css_kv`; NEVER emit `css_all` or `css` returning a list/string for `specifications` — plain bullet lists belong in `description`, or omit `specifications` if only flat bullets exist).
 - `sizes`, `available_colours`, `gallery_images` MUST produce a `list[str]` (use `css_all` or `script_json`).
-- All other fields (`product_name`, `brand`, `sku`, `price`, `currency`, `colour`, `material_composition`, `care_instructions`, `description`) MUST produce a single scalar value (`css`, `meta`, `json_ld`, `script_json`, `spec_table`, `regex`).
+- All other fields (`product_name`, `brand`, `sku`, `retailer_product_type`, `price`, `original_price`, `currency`, `colour`, `rating`, `review_count`, `material_composition`, `care_instructions`, `description`) MUST produce a single scalar value (`css`, `meta`, `json_ld`, `script_json`, `spec_table`, `regex`).
 
-Focus strictly on fixing the requested low-fill/missing target fields using structural selectors, `spec_table`, `pre_extracted`, or inline `script_json` present in the sample HTML. Prefer clean semantic selectors over fragile hashed CSS classes, and NEVER emit brittle product-specific literal text XPaths like `contains(text(), "Treat with")` or `contains(normalize-space(text()), "Lining:")` that only match one item."""
+Capture EVERY product attribute present on this site for its category — not only apparel/fashion fields. Inspect DOM accordions, feature lists, specification tables, variant selectors, and inline JSON payloads (`__NEXT_DATA__`, JSON-LD, product state scripts). Prefer clean semantic selectors over fragile hashed CSS classes, and NEVER emit brittle product-specific literal text XPaths like `contains(text(), "Treat with")` that only match one item."""
 
 
 class OpenAIRuleSynthesizer:
@@ -469,12 +469,14 @@ def synthesize_site_rules_for_run(
     *,
     base_rules_path: Path | None = None,
     site_rules_dir: Path | None = None,
+    output_path: Path | None = None,
     llm_config: LLMConfig | None = None,
     force: bool = False,
+    always_run: bool = False,
     on_event: Callable[[str], None] | None = None,
 ) -> SynthesisResult:
     """
-    Synthesize and benchmark a cached per-domain YAML override from locally cached HTML snapshots.
+    Synthesize and benchmark a YAML rule override from locally cached HTML snapshots.
     """
     def _emit(msg: str) -> None:
         if on_event is not None:
@@ -507,7 +509,7 @@ def synthesize_site_rules_for_run(
 
     first_url = samples[0][0]
     domain = domain_key_from_url(first_url)
-    target_path = site_rules_path_for_url(first_url, site_rules_dir=site_rules_dir)
+    target_path = output_path or site_rules_path_for_url(first_url, site_rules_dir=site_rules_dir)
 
     if target_path.exists() and not force:
         return SynthesisResult(
@@ -543,9 +545,17 @@ def synthesize_site_rules_for_run(
         except Exception:
             qa_existing = None
 
-    target_fields = detect_extraction_gaps(qa_existing) if qa_existing else list(CORE_AUDIT_FIELDS)
-    if not target_fields:
-        target_fields = list(CORE_AUDIT_FIELDS)
+    gap_fields = detect_extraction_gaps(qa_existing) if qa_existing else list(CORE_AUDIT_FIELDS)
+    if always_run:
+        target_fields = list(
+            dict.fromkeys(
+                list(gap_fields)
+                + list(CORE_AUDIT_FIELDS)
+                + ["retailer_product_type", "available_colours", "rating", "review_count"]
+            )
+        )
+    else:
+        target_fields = gap_fields or list(CORE_AUDIT_FIELDS)
 
     before_filled = _count_filled_targets(bench_pages, base_rules, target_fields)
 
@@ -648,7 +658,7 @@ def synthesize_site_rules_for_run(
         if tmp_override_path.exists():
             tmp_override_path.unlink()
 
-    if after_filled <= before_filled and not force:
+    if (after_filled < before_filled) or (after_filled <= before_filled and not (force or always_run)):
         _emit(
             f"Synthesized rules for {domain} did not improve benchmark fill ({before_filled} -> {after_filled}); discarding."
         )

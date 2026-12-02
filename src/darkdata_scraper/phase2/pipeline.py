@@ -7,9 +7,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from darkdata_scraper.config import LLMConfig, RunContext
+from darkdata_scraper.config import LLMConfig, RunContext, load_app_config
 from darkdata_scraper.phase2.dashboard_renderer import render_dashboard_html
 from darkdata_scraper.phase2.llm_client import Phase2LLMClient
+from darkdata_scraper.phase2.logo_extractor import ensure_retailer_logo_url
 from darkdata_scraper.phase2.metrics import compute_summary_metrics
 from darkdata_scraper.phase2.models import (
     AuditedProduct,
@@ -107,8 +108,8 @@ def _generate_executive_findings(
 def run_phase2_analysis(
     run_ctx: RunContext,
     *,
-    search_mode: str = "simulated",
-    generate_workbooks: bool = True,
+    search_mode: str | None = None,
+    generate_workbooks: bool | None = None,
     llm_config: LLMConfig | None = None,
     on_event: Callable[[str], None] | None = None,
 ) -> DashboardDataset:
@@ -158,6 +159,14 @@ def run_phase2_analysis(
         ts = run_ctx.run_summary_path.stat().st_mtime
         captured_date = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%d %b %Y")
 
+    app_cfg = load_app_config()
+    effective_search_mode = search_mode or app_cfg.search_audit_mode
+    effective_generate_workbooks = (
+        app_cfg.generate_backend_workbooks
+        if generate_workbooks is None
+        else generate_workbooks
+    )
+
     cfg = llm_config or LLMConfig()
     llm_client = Phase2LLMClient(cfg)
     _emit(f"Starting Phase 2 Dark Data Intelligence using model={cfg.effective_phase2_model}")
@@ -187,7 +196,7 @@ def run_phase2_analysis(
         schema,
         audited_products,
         llm_client,
-        search_mode=search_mode,
+        search_mode=effective_search_mode,
         total_catalog=total_catalog,
         run_id=run_ctx.run_id,
         on_event=_emit,
@@ -205,12 +214,15 @@ def run_phase2_analysis(
         llm_client,
     )
 
+    retailer_logo_url = ensure_retailer_logo_url(run_ctx, input_url=input_url)
+
     meta = DashboardMeta(
         run_id=run_ctx.run_id,
         retailer_name=schema.retailer_name,
         domain=schema.domain,
         category_name=schema.category_name,
         input_url=input_url,
+        retailer_logo_url=retailer_logo_url,
         captured_date=captured_date,
         sample_size=len(audited_products),
         total_catalog_products=total_catalog,
@@ -238,7 +250,7 @@ def run_phase2_analysis(
         encoding="utf-8",
     )
     render_dashboard_html(dataset, run_ctx.dashboard_html_path)
-    if generate_workbooks:
+    if effective_generate_workbooks:
         _emit("Exporting 4 formula-driven Excel workbooks + brand approval CSV...")
         export_phase2_workbooks(run_ctx, dataset)
     else:

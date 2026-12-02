@@ -16,11 +16,40 @@ from darkdata_scraper.config import (
     LLMConfig,
     OrchestratorConfig,
     RunContext,
+    load_app_config,
 )
 from darkdata_scraper.orchestrator.client import OrchestratorClient
 from darkdata_scraper.web.job_manager import RULES_DIR, JobManager
 
-STATIC_INDEX_PATH = Path(__file__).resolve().parent / "static" / "index.html"
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+STATIC_INDEX_PATH = STATIC_DIR / "index.html"
+STATIC_DIST_DIR = STATIC_DIR / "dist"
+
+_STATIC_MIME_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+    ".woff2": "font/woff2",
+    ".woff": "font/woff",
+    ".txt": "text/plain; charset=utf-8",
+}
+
+_LOGO_MIME_TYPES = {
+    ".png": "image/png",
+    ".svg": "image/svg+xml",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+}
 _RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _ALLOWED_DOWNLOADS = {
     "extracted_products.csv": "text/csv; charset=utf-8",
@@ -99,6 +128,54 @@ def _list_runs(runs_root: Path) -> list[dict[str, Any]]:
     return runs
 
 
+def _list_dashboards(runs_root: Path) -> list[dict[str, Any]]:
+    if not runs_root.exists():
+        return []
+    dirs = [d for d in runs_root.iterdir() if d.is_dir() and _RUN_ID_RE.match(d.name)]
+    dirs.sort(key=lambda d: d.stat().st_mtime, reverse=True)
+
+    dashboards: list[dict[str, Any]] = []
+    for d in dirs:
+        ctx = RunContext(run_id=d.name, runs_root=runs_root)
+        if not ctx.dashboard_data_path.exists():
+            continue
+        data = _read_json(ctx.dashboard_data_path)
+        if not isinstance(data, dict):
+            continue
+        meta = data.get("meta") or {}
+        metrics = data.get("summary_metrics") or {}
+        kpi1 = metrics.get("kpi1") or {}
+        pilot_lift = metrics.get("pilot_lift") or {}
+        search_all = ((metrics.get("search") or {}).get("all")) or {}
+        queue = data.get("brand_approval_queue") or []
+
+        dashboards.append(
+            {
+                "run_id": d.name,
+                "retailer_name": meta.get("retailer_name") or d.name,
+                "domain": meta.get("domain") or "",
+                "category_name": meta.get("category_name") or "",
+                "input_url": meta.get("input_url") or "",
+                "retailer_logo_url": f"./api/runs/{d.name}/logo",
+                "has_cached_logo": ctx.find_retailer_logo() is not None,
+                "captured_date": meta.get("captured_date") or "",
+                "generated_at": meta.get("generated_at") or datetime.fromtimestamp(d.stat().st_mtime, tz=timezone.utc).isoformat(),
+                "sample_size": meta.get("sample_size") or len(data.get("products") or []),
+                "total_catalog_products": meta.get("total_catalog_products") or 0,
+                "search_mode": meta.get("search_mode") or "simulated",
+                "kpi1_today_pct": kpi1.get("today_pct", 0),
+                "kpi1_after_pct": kpi1.get("after_pct", 0),
+                "pilot_found_today": pilot_lift.get("found_today", 0),
+                "pilot_found_after": pilot_lift.get("found_after", 0),
+                "pilot_total_pairs": pilot_lift.get("total_pairs", 0),
+                "search_not_matching_pct": search_all.get("not_matching_pct", 0),
+                "approval_queue_count": len(queue),
+                "issues_total": metrics.get("issues_total", 0),
+            }
+        )
+    return dashboards
+
+
 def _load_run_detail(runs_root: Path, run_id: str) -> dict[str, Any] | None:
     if not _RUN_ID_RE.match(run_id):
         return None
@@ -143,22 +220,41 @@ class WebApp:
         self.fixtures_dir = fixtures_dir
         self.job_manager = JobManager(runs_root=self.runs_root, fixtures_dir=fixtures_dir)
 
+    def _serve_frontend_path(self, path: str) -> tuple[int, str, bytes, dict[str, str]] | None:
+        dist_index = STATIC_DIST_DIR / "index.html"
+        if path in {"/", "/index.html"}:
+            if dist_index.exists():
+                return (HTTPStatus.OK, "text/html; charset=utf-8", dist_index.read_bytes(), {})
+            if STATIC_INDEX_PATH.exists():
+                return (HTTPStatus.OK, "text/html; charset=utf-8", STATIC_INDEX_PATH.read_bytes(), {})
+            return _json_response(HTTPStatus.NOT_FOUND, {"error": "Frontend HTML not found"})
+
+        if not path.startswith("/api/") and STATIC_DIST_DIR.exists():
+            rel = unquote(path).lstrip("/")
+            if rel:
+                candidate = (STATIC_DIST_DIR / rel).resolve()
+                if candidate.is_relative_to(STATIC_DIST_DIR.resolve()) and candidate.is_file():
+                    mime = _STATIC_MIME_TYPES.get(candidate.suffix.lower(), "application/octet-stream")
+                    return (HTTPStatus.OK, mime, candidate.read_bytes(), {})
+            if "." not in Path(path).name and dist_index.exists():
+                return (HTTPStatus.OK, "text/html; charset=utf-8", dist_index.read_bytes(), {})
+        return None
+
     def handle_get(self, raw_path: str) -> tuple[int, str, bytes, dict[str, str]]:
         path = urlparse(raw_path).path
 
         if path in {"/", "/index.html"}:
-            if not STATIC_INDEX_PATH.exists():
-                return _json_response(HTTPStatus.NOT_FOUND, {"error": "Frontend HTML not found"})
-            return (
-                HTTPStatus.OK,
-                "text/html; charset=utf-8",
-                STATIC_INDEX_PATH.read_bytes(),
-                {},
-            )
+            served = self._serve_frontend_path(path)
+            if served is not None:
+                return served
 
         if path == "/api/health":
             orch_cfg = OrchestratorConfig(health_timeout_seconds=2.5)
-            orch_status: dict[str, Any] = {"ok": False, "base_url": orch_cfg.base_url}
+            orch_status: dict[str, Any] = {
+                "ok": False,
+                "base_url": orch_cfg.base_url,
+                "api_key_configured": bool(orch_cfg.api_key),
+            }
             try:
                 health = OrchestratorClient(orch_cfg).health_check()
                 orch_status.update(health.model_dump())
@@ -172,7 +268,12 @@ class WebApp:
             }
             return _json_response(
                 HTTPStatus.OK,
-                {"ok": True, "orchestrator": orch_status, "llm": llm_status},
+                {
+                    "ok": True,
+                    "orchestrator": orch_status,
+                    "llm": llm_status,
+                    "pipeline": load_app_config().model_dump(),
+                },
             )
 
         if path == "/api/rules":
@@ -181,6 +282,9 @@ class WebApp:
 
         if path == "/api/runs":
             return _json_response(HTTPStatus.OK, {"runs": _list_runs(self.runs_root)})
+
+        if path == "/api/dashboards":
+            return _json_response(HTTPStatus.OK, {"dashboards": _list_dashboards(self.runs_root)})
 
         if path.startswith("/api/jobs/"):
             job_id = unquote(path[len("/api/jobs/") :]).strip("/")
@@ -218,6 +322,36 @@ class WebApp:
                 {"Content-Disposition": f'attachment; filename="{wb_name}"'},
             )
 
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "logo":
+            run_id = parts[2]
+            if not _RUN_ID_RE.match(run_id):
+                return _json_response(HTTPStatus.BAD_REQUEST, {"error": "Invalid run_id"})
+            ctx = RunContext(run_id=run_id, runs_root=self.runs_root)
+            if not ctx.run_dir.exists():
+                return _json_response(HTTPStatus.NOT_FOUND, {"error": "Run not found"})
+            logo_path = ctx.find_retailer_logo()
+            if logo_path is None:
+                from darkdata_scraper.phase2.logo_extractor import extract_and_cache_retailer_logo
+
+                input_url = ""
+                if ctx.dashboard_data_path.exists():
+                    dd = _read_json(ctx.dashboard_data_path)
+                    if isinstance(dd, dict):
+                        input_url = str((dd.get("meta") or {}).get("input_url") or "")
+                if not input_url and ctx.run_summary_path.exists():
+                    rs = _read_json(ctx.run_summary_path)
+                    if isinstance(rs, dict):
+                        input_url = str(rs.get("input_url") or "")
+                logo_path = extract_and_cache_retailer_logo(
+                    ctx,
+                    input_url=input_url,
+                    allow_network=(self.fixtures_dir is None or "example.com" not in input_url),
+                )
+            if logo_path is None or not logo_path.exists():
+                return _json_response(HTTPStatus.NOT_FOUND, {"error": "Retailer logo not available"})
+            mime = _LOGO_MIME_TYPES.get(logo_path.suffix.lower(), "application/octet-stream")
+            return (HTTPStatus.OK, mime, logo_path.read_bytes(), {"Cache-Control": "public, max-age=3600"})
+
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "dashboard-data":
             run_id = parts[2]
             if not _RUN_ID_RE.match(run_id):
@@ -225,6 +359,12 @@ class WebApp:
             ctx = RunContext(run_id=run_id, runs_root=self.runs_root)
             if not ctx.dashboard_data_path.exists():
                 return _json_response(HTTPStatus.NOT_FOUND, {"error": "Phase 2 dashboard_data.json not generated yet"})
+            data = _read_json(ctx.dashboard_data_path)
+            if isinstance(data, dict):
+                meta = data.setdefault("meta", {})
+                if isinstance(meta, dict) and not meta.get("retailer_logo_url"):
+                    meta["retailer_logo_url"] = f"./api/runs/{run_id}/logo"
+                return _json_response(HTTPStatus.OK, data)
             return (
                 HTTPStatus.OK,
                 "application/json; charset=utf-8",
@@ -257,6 +397,10 @@ class WebApp:
                 return _json_response(HTTPStatus.NOT_FOUND, {"error": "Run not found"})
             return _json_response(HTTPStatus.OK, detail)
 
+        served = self._serve_frontend_path(path)
+        if served is not None:
+            return served
+
         return _json_response(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {path}"})
 
     def handle_post(self, raw_path: str, raw_body: bytes) -> tuple[int, str, bytes, dict[str, str]]:
@@ -269,6 +413,27 @@ class WebApp:
                 raise ValueError("JSON body must be an object")
         except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
             return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+        if path == "/api/analyze-url":
+            url = str(body.get("url") or "").strip()
+            if not url.startswith(("http://", "https://")):
+                return _json_response(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "Please enter a valid http:// or https:// category listing URL."},
+                )
+            mode_override = body.get("mode")
+            if mode_override is not None and mode_override not in {"live", "mock"}:
+                return _json_response(HTTPStatus.BAD_REQUEST, {"error": "mode must be live or mock"})
+            run_id = body.get("run_id") or None
+            try:
+                job = self.job_manager.start_full_pipeline_job(
+                    url=url,
+                    run_id=run_id,
+                    mode_override=mode_override,
+                )
+            except (ValueError, FileNotFoundError) as exc:
+                return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return _json_response(HTTPStatus.ACCEPTED, job.model_dump())
 
         if path == "/api/runs":
             url = str(body.get("url") or "").strip()
@@ -367,6 +532,32 @@ class WebApp:
                 {"job_id": job.job_id, "run_id": job.run_id, "status": job.status},
             )
 
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "approvals":
+            run_id = parts[2]
+            if not _RUN_ID_RE.match(run_id):
+                return _json_response(HTTPStatus.BAD_REQUEST, {"error": "Invalid run_id"})
+            ctx = RunContext(run_id=run_id, runs_root=self.runs_root)
+            if not ctx.dashboard_data_path.exists():
+                return _json_response(HTTPStatus.NOT_FOUND, {"error": "Dashboard data not found for this run"})
+            raw_updates = body.get("updates")
+            if raw_updates is None and "product_n" in body and "attribute" in body:
+                raw_updates = [body]
+            if not isinstance(raw_updates, list) or not raw_updates:
+                return _json_response(HTTPStatus.BAD_REQUEST, {"error": "updates must be a non-empty array"})
+
+            from darkdata_scraper.phase2.approval_updater import apply_brand_approvals
+
+            refresh_async = bool(body.get("refresh_workbooks_async", True))
+            try:
+                updated_dataset = apply_brand_approvals(
+                    ctx,
+                    raw_updates,
+                    refresh_workbooks_async=refresh_async,
+                )
+            except Exception as exc:
+                return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return _json_response(HTTPStatus.OK, updated_dataset.model_dump(by_alias=True))
+
         return _json_response(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {path}"})
 
 
@@ -394,7 +585,8 @@ def create_server(
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+            if "Cache-Control" not in extra:
+                self.send_header("Cache-Control", "no-store")
             for k, v in extra.items():
                 self.send_header(k, v)
             self.end_headers()

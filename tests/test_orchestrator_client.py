@@ -110,3 +110,22 @@ def test_not_found_is_marked_permanent():
     res = client.fetch_url("https://example.com/p/missing", run_id="r1")
     assert res.ok is False
     assert res.permanent_failure is True
+
+
+@responses.activate
+def test_sends_x_api_key_and_handles_401_unauthorized():
+    responses.add(
+        responses.POST,
+        "http://orch.test:8050/v1/fetch",
+        json={"error": "Unauthorized"},
+        status=401,
+    )
+    client = OrchestratorClient(
+        OrchestratorConfig(base_url="http://orch.test:8050", api_key="secret-test-key")
+    )
+    res = client.fetch_url("https://example.com/p/1", run_id="r1")
+    assert responses.calls[0].request.headers.get("X-API-Key") == "secret-test-key"
+    assert res.ok is False
+    assert res.agent_result == "unauthorized"
+    assert res.permanent_failure is True
+    assert res.http_status == 401

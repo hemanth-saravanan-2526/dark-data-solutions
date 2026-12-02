@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
+import sys
 import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
+from urllib.parse import urlparse
+
 from pydantic import BaseModel, Field
 
 from darkdata_scraper.config import (
     PACKAGE_ROOT,
+    AppPipelineConfig,
     LLMConfig,
     OrchestratorConfig,
     RunContext,
+    load_app_config,
     load_site_profile,
 )
 from darkdata_scraper.discovery.link_extractor import discover_pdp_links
@@ -47,19 +52,33 @@ class JobLogEntry(BaseModel):
     message: str
 
 
+class AgentNodeState(BaseModel):
+    id: str
+    title: str
+    subtitle: str
+    status: Literal["pending", "running", "completed", "failed"] = "pending"
+    progress_pct: int = 0
+    metric_label: str = ""
+    detail_text: str = ""
+
+
 class ScrapeJobState(BaseModel):
     job_id: str
     run_id: str
-    kind: Literal["scrape", "analyze"] = "scrape"
+    kind: Literal["scrape", "analyze", "full"] = "scrape"
     url: str = ""
     mode: str = "live"
-    rules: str = "apparel_outerwear.yaml"
+    rules: str = "default_pdp_rules.yaml"
     concurrency: int = 2
     limit: int | None = None
     expected_text: str | None = None
     core_product_types: list[str] = Field(default_factory=list)
     status: Literal["queued", "running", "completed", "failed"] = "queued"
     current_stage: str = "discover"
+    active_agent: str = "scout"
+    overall_progress_pct: int = 0
+    retailer_preview: dict[str, Any] = Field(default_factory=dict)
+    agents: list[AgentNodeState] = Field(default_factory=list)
     stages: dict[str, dict[str, Any]] = Field(
         default_factory=lambda: {
             "discover": {"status": "pending", "summary": None},
@@ -73,6 +92,55 @@ class ScrapeJobState(BaseModel):
     error: str | None = None
     created_at: str = Field(default_factory=_utc_now)
     updated_at: str = Field(default_factory=_utc_now)
+
+
+def _default_full_agents() -> list[AgentNodeState]:
+    return [
+        AgentNodeState(
+            id="scout",
+            title="Catalog Scout",
+            subtitle="Scanning category catalog & ranking structure",
+            detail_text="Waiting to map category listings",
+        ),
+        AgentNodeState(
+            id="collector",
+            title="Product Collector",
+            subtitle="Gathering representative product pages",
+            detail_text="Waiting for curated product sample",
+        ),
+        AgentNodeState(
+            id="architect",
+            title="Attribute Architect",
+            subtitle="Learning category schema & page specs",
+            detail_text="Waiting for product pages",
+        ),
+        AgentNodeState(
+            id="auditor",
+            title="Dark Data Auditor",
+            subtitle="Auditing traps, gaps & contradictions",
+            detail_text="Waiting for extracted catalog",
+        ),
+        AgentNodeState(
+            id="searcher",
+            title="Search Discovery Agent",
+            subtitle="Benchmarking real shopper search queries",
+            detail_text="Waiting for attribute audit",
+        ),
+        AgentNodeState(
+            id="composer",
+            title="Insight Composer",
+            subtitle="Assembling your executive intelligence",
+            detail_text="Waiting for search findings",
+        ),
+    ]
+
+
+def _guess_retailer_from_url(url: str) -> tuple[str, str]:
+    host = (urlparse(url).netloc or "").split(":")[0].lower()
+    clean_host = host[4:] if host.startswith("www.") else host
+    root = clean_host.split(".")[0] if clean_host else "store"
+    pretty = root.upper() if len(root) <= 4 else root.capitalize()
+    return clean_host or "unknown-site", pretty
 
 
 def resolve_rules_path(rules_name: str | None) -> Path | None:
@@ -95,6 +163,7 @@ class JobManager:
         self.runs_root = runs_root
         self.fixtures_dir = fixtures_dir
         self._lock = threading.Lock()
+        self._io_lock = threading.Lock()
         self._jobs: dict[str, ScrapeJobState] = {}
 
     def get_job(self, job_id: str) -> ScrapeJobState | None:
@@ -109,12 +178,36 @@ class JobManager:
         message: str,
         level: Literal["info", "warn", "error"] = "info",
     ) -> None:
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
         with self._lock:
             job = self._jobs.get(job_id)
             if job is None:
                 return
-            job.logs.append(JobLogEntry(ts=_utc_now(), stage=stage, level=level, message=message))
-            job.updated_at = _utc_now()
+            run_id = job.run_id
+            job.logs.append(JobLogEntry(ts=now_iso, stage=stage, level=level, message=message))
+            job.updated_at = now_iso
+
+        stamp = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+        line = f"[{stamp} UTC] [{run_id}] [{stage}] [{level.upper()}] {message}"
+        with self._io_lock:
+            try:
+                sys.stdout.write(line + "\n")
+                sys.stdout.flush()
+            except UnicodeEncodeError:
+                safe_line = line.encode("ascii", "replace").decode("ascii")
+                sys.stdout.write(safe_line + "\n")
+                sys.stdout.flush()
+            except Exception:
+                pass
+
+            try:
+                log_path = RunContext(run_id=run_id, runs_root=self.runs_root).backend_log_path
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                with log_path.open("a", encoding="utf-8") as fh:
+                    fh.write(line + "\n")
+            except Exception:
+                pass
 
     def _update_job(self, job_id: str, **kwargs: Any) -> None:
         with self._lock:
@@ -131,6 +224,39 @@ class JobManager:
             if job is None:
                 return
             job.stages[stage] = {"status": status, "summary": summary}
+            job.updated_at = _utc_now()
+
+    def _update_agent(
+        self,
+        job_id: str,
+        agent_id: str,
+        *,
+        status: Literal["pending", "running", "completed", "failed"] | None = None,
+        progress_pct: int | None = None,
+        metric_label: str | None = None,
+        detail_text: str | None = None,
+        overall_progress_pct: int | None = None,
+        active_agent: str | None = None,
+    ) -> None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return
+            for agent in job.agents:
+                if agent.id == agent_id:
+                    if status is not None:
+                        agent.status = status
+                    if progress_pct is not None:
+                        agent.progress_pct = progress_pct
+                    if metric_label is not None:
+                        agent.metric_label = metric_label
+                    if detail_text is not None:
+                        agent.detail_text = detail_text
+                    break
+            if overall_progress_pct is not None:
+                job.overall_progress_pct = overall_progress_pct
+            if active_agent is not None:
+                job.active_agent = active_agent
             job.updated_at = _utc_now()
 
     def start_job(
@@ -405,6 +531,11 @@ class JobManager:
                 generate_workbooks=generate_workbooks,
                 on_event=lambda msg: self._append_log(job_id, "phase2", msg),
             )
+            self._append_log(
+                job_id,
+                "phase2",
+                f"Phase 2 analysis complete for {dataset.meta.retailer_name} ({dataset.meta.category_name}) — dashboard ready",
+            )
             self._set_stage(
                 job_id,
                 "analyze",
@@ -421,4 +552,445 @@ class JobManager:
             err_msg = str(exc)
             self._set_stage(job_id, "analyze", "failed", {"error": err_msg})
             self._append_log(job_id, "phase2", f"Phase 2 failed: {err_msg}", level="error")
+            self._update_job(job_id, status="failed", error=err_msg)
+
+    def start_full_pipeline_job(
+        self,
+        *,
+        url: str,
+        run_id: str | None = None,
+        mode_override: str | None = None,
+    ) -> ScrapeJobState:
+        """Launch unified Phase 1 -> Phase 2 customer workflow using configs/app_config.yaml."""
+        app_cfg = load_app_config()
+        effective_mode = mode_override or app_cfg.fetch_mode
+        if effective_mode not in {"live", "mock"}:
+            effective_mode = "live"
+
+        rules_path = resolve_rules_path(app_cfg.base_rules_pack)
+        run_ctx = RunContext(run_id=run_id, runs_root=self.runs_root)
+        job_id = uuid.uuid4().hex[:12]
+        domain, pretty_name = _guess_retailer_from_url(url)
+
+        job = ScrapeJobState(
+            job_id=job_id,
+            run_id=run_ctx.run_id,
+            kind="full",
+            url=url,
+            mode=effective_mode,
+            rules=rules_path.name if rules_path else "default_pdp_rules.yaml",
+            concurrency=max(1, min(8, app_cfg.concurrency)),
+            limit=app_cfg.pdp_count,
+            core_product_types=list(app_cfg.core_product_types),
+            current_stage="discover",
+            active_agent="scout",
+            overall_progress_pct=2,
+            retailer_preview={"domain": domain, "retailer_name": pretty_name, "logo_url": None},
+            agents=_default_full_agents(),
+            stages={
+                "discover": {"status": "pending", "summary": None},
+                "fetch": {"status": "pending", "summary": None},
+                "extract": {"status": "pending", "summary": None},
+                "analyze": {"status": "pending", "summary": None},
+            },
+        )
+        with self._lock:
+            self._jobs[job_id] = job
+            snapshot = job.model_copy(deep=True)
+
+        worker = threading.Thread(
+            target=self._run_full_worker,
+            args=(job_id, run_ctx, rules_path, app_cfg),
+            daemon=True,
+        )
+        worker.start()
+        return snapshot
+
+    def _run_full_worker(
+        self,
+        job_id: str,
+        run_ctx: RunContext,
+        rules_path: Path | None,
+        app_cfg: AppPipelineConfig,
+    ) -> None:
+        from darkdata_scraper.phase2.logo_extractor import ensure_retailer_logo_url
+        from darkdata_scraper.phase2.pipeline import run_phase2_analysis
+
+        job = self.get_job(job_id)
+        if job is None:
+            return
+
+        self._update_job(job_id, status="running", current_stage="discover")
+        self._set_stage(job_id, "discover", "running")
+        self._append_log(
+            job_id,
+            "discover",
+            f"Initialized full pipeline run: {run_ctx.run_id} (mode={job.mode}, target_pdps={app_cfg.pdp_count}, url={job.url})",
+        )
+        self._update_agent(
+            job_id,
+            "scout",
+            status="running",
+            progress_pct=15,
+            detail_text="Inspecting category structure and bestseller sort order",
+            overall_progress_pct=5,
+            active_agent="scout",
+        )
+
+        try:
+            profile = load_site_profile()
+            profile.discovery.sample_size = app_cfg.pdp_count
+            profile.discovery.max_pages = app_cfg.max_pages
+            orch_cfg = OrchestratorConfig(concurrency=job.concurrency)
+
+            if job.mode == "mock":
+                if self.fixtures_dir is None:
+                    raise RuntimeError("Mock mode requires fixtures directory when running in mock mode")
+                listing_fetcher: ListingPageFetcher = MockFixtureFetcher(self.fixtures_dir)
+                fetch_client = MockOrchestratorClient(self.fixtures_dir)
+            else:
+                listing_fetcher = OrchestratorListingFetcher(
+                    OrchestratorClient(orch_cfg), run_id=run_ctx.run_id
+                )
+                fetch_client = OrchestratorClient(orch_cfg)
+
+            def _on_discover_event(msg: str) -> None:
+                self._append_log(job_id, "discover", msg)
+                low = msg.lower()
+                if "page " in low or "crawl" in low:
+                    self._update_agent(
+                        job_id,
+                        "scout",
+                        progress_pct=55,
+                        detail_text="Mapping category listings across pages",
+                        overall_progress_pct=12,
+                    )
+                elif "eligibility" in low or "sample" in low or "target" in low:
+                    self._update_agent(
+                        job_id,
+                        "scout",
+                        progress_pct=85,
+                        detail_text=f"Curating {app_cfg.pdp_count} stratified representative products",
+                        overall_progress_pct=17,
+                    )
+
+            discovery_res = discover_pdp_links(
+                job.url,
+                run_ctx,
+                listing_fetcher,
+                profile,
+                expected_text=job.expected_text,
+                core_product_types=job.core_product_types or None,
+                pdp_verifier_client=fetch_client,
+                on_event=_on_discover_event,
+            )
+            if discovery_res.sampled_count == 0:
+                raise RuntimeError(
+                    "We couldn't detect individual product listings on that URL. "
+                    "Please enter a category or product-grid page URL."
+                )
+
+            self._set_stage(
+                job_id,
+                "discover",
+                "done",
+                {
+                    "sampled_count": discovery_res.sampled_count,
+                    "total_products_detected": discovery_res.total_products_detected,
+                    "sort_source": discovery_res.sort_resolution.sort_source,
+                    "filter_facets_count": discovery_res.filter_facets_count,
+                },
+            )
+            self._update_agent(
+                job_id,
+                "scout",
+                status="completed",
+                progress_pct=100,
+                metric_label=f"{discovery_res.total_products_detected:,} items found",
+                detail_text=f"Selected {discovery_res.sampled_count} representative products",
+                overall_progress_pct=20,
+            )
+
+            # Update catalog count in preview
+            cur_preview = dict((self.get_job(job_id) or job).retailer_preview)
+            cur_preview["total_catalog_products"] = discovery_res.total_products_detected
+            self._update_job(job_id, retailer_preview=cur_preview)
+
+            # Agent 2: Product Collector
+            pdp_urls = load_urls_from_txt(run_ctx.pdp_urls_path)
+            target_total = min(len(pdp_urls), app_cfg.pdp_count) if app_cfg.pdp_count else len(pdp_urls)
+            self._append_log(
+                job_id,
+                "fetch",
+                f"Starting batch HTML fetch for {target_total} sampled PDPs (mode={job.mode}, concurrency={job.concurrency})",
+            )
+            self._update_job(job_id, current_stage="fetch", fetch_done=0, fetch_total=target_total)
+            self._set_stage(job_id, "fetch", "running")
+            self._update_agent(
+                job_id,
+                "collector",
+                status="running",
+                progress_pct=5,
+                metric_label=f"0 / {target_total} pages",
+                detail_text=f"Retrieving full HTML for {target_total} product pages",
+                overall_progress_pct=22,
+                active_agent="collector",
+            )
+
+            def _on_fetch_progress(done: int, total: int, rec: FetchManifestRecord) -> None:
+                self._update_job(job_id, fetch_done=done, fetch_total=total)
+                pct_done = int(round((done / max(1, total)) * 100))
+                self._update_agent(
+                    job_id,
+                    "collector",
+                    progress_pct=pct_done,
+                    metric_label=f"{done} / {total} pages",
+                    detail_text="Capturing complete product page structures",
+                    overall_progress_pct=20 + int(30 * done / max(1, total)),
+                )
+                status_lbl = "OK" if rec.ok else f"FAIL ({rec.agent_result})"
+                self._append_log(
+                    job_id,
+                    "fetch",
+                    f"[{done}/{total}] {status_lbl} {rec.url}",
+                    level="info" if rec.ok else "warn",
+                )
+
+            fetch_summary = run_batch_fetch(
+                pdp_urls,
+                run_ctx,
+                fetch_client,
+                orch_cfg,
+                resume=run_ctx.fetch_manifest_path.exists(),
+                limit=app_cfg.pdp_count,
+                on_progress=_on_fetch_progress,
+            )
+            fetched_ok = min(target_total, fetch_summary.skipped_resume + fetch_summary.succeeded)
+            self._update_job(job_id, fetch_done=fetched_ok, fetch_total=target_total)
+            self._set_stage(job_id, "fetch", "done", fetch_summary.model_dump())
+
+            logo_url = ensure_retailer_logo_url(
+                run_ctx,
+                input_url=job.url,
+                allow_network=(job.mode != "mock"),
+            )
+            if logo_url:
+                cur_preview = dict((self.get_job(job_id) or job).retailer_preview)
+                cur_preview["logo_url"] = logo_url
+                self._update_job(job_id, retailer_preview=cur_preview)
+
+            self._update_agent(
+                job_id,
+                "collector",
+                status="completed",
+                progress_pct=100,
+                metric_label=f"{fetched_ok} / {target_total} pages",
+                detail_text="All sample product pages captured",
+                overall_progress_pct=50,
+            )
+
+            # Agent 3: Attribute Architect (Per-run category-agnostic LLM rules + extraction)
+            self._append_log(
+                job_id,
+                "extract",
+                f"Starting content extraction & per-run rule synthesis (always_synthesize={app_cfg.always_synthesize_rules})",
+            )
+            self._update_job(job_id, current_stage="extract")
+            self._set_stage(job_id, "extract", "running")
+            self._update_agent(
+                job_id,
+                "architect",
+                status="running",
+                progress_pct=25,
+                detail_text="Analyzing category HTML & synthesizing custom extraction rules",
+                overall_progress_pct=55,
+                active_agent="architect",
+            )
+
+            llm_cfg = LLMConfig()
+
+            def _on_extract_event(msg: str) -> None:
+                self._append_log(job_id, "extract", msg)
+                if "calling" in msg.lower():
+                    self._update_agent(
+                        job_id,
+                        "architect",
+                        progress_pct=65,
+                        detail_text="Synthesizing AI rules tailored to this site's category attributes",
+                        overall_progress_pct=60,
+                    )
+
+            qa_report = extract_run_contents(
+                run_ctx,
+                rules_path=rules_path,
+                on_event=_on_extract_event,
+                auto_synthesize=True,
+                always_synthesize=app_cfg.always_synthesize_rules,
+                per_run_rules=True,
+                llm_config=llm_cfg,
+            )
+            self._set_stage(job_id, "extract", "done", qa_report.model_dump())
+            self._update_agent(
+                job_id,
+                "architect",
+                status="completed",
+                progress_pct=100,
+                metric_label=f"{qa_report.total_pages} products parsed",
+                detail_text="Structured attributes extracted across all product pages",
+                overall_progress_pct=66,
+            )
+
+            summary = RunSummary(
+                run_id=run_ctx.run_id,
+                input_url=job.url,
+                resolved_sorted_url=discovery_res.sort_resolution.resolved_url,
+                sort_source=discovery_res.sort_resolution.sort_source,
+                mode=job.mode,
+                orchestrator_dashboard_url=f"{orch_cfg.base_url}/",
+                discovery=discovery_res,
+                fetch=fetch_summary,
+                extraction_qa=qa_report,
+            )
+            run_ctx.run_summary_path.write_text(summary.model_dump_json(indent=2), encoding="utf-8")
+
+            # Agents 4-6: Phase 2 Intelligence Pipeline
+            self._update_job(job_id, current_stage="analyze")
+            self._set_stage(job_id, "analyze", "running")
+            self._update_agent(
+                job_id,
+                "auditor",
+                status="running",
+                progress_pct=25,
+                detail_text="Discovering shopper buying criteria & filter baseline",
+                overall_progress_pct=70,
+                active_agent="auditor",
+            )
+
+            def _on_phase2_event(msg: str) -> None:
+                self._append_log(job_id, "phase2", msg)
+                low = msg.lower()
+                if "schema discovered" in low:
+                    self._update_agent(
+                        job_id,
+                        "auditor",
+                        progress_pct=55,
+                        detail_text="Auditing dark data traps, missing specs & contradictions",
+                        overall_progress_pct=74,
+                    )
+                elif low.startswith("audited "):
+                    self._update_agent(
+                        job_id,
+                        "auditor",
+                        status="completed",
+                        progress_pct=100,
+                        metric_label="Audit complete",
+                        detail_text="Identified all dark data opportunities",
+                        overall_progress_pct=80,
+                    )
+                    self._update_agent(
+                        job_id,
+                        "searcher",
+                        status="running",
+                        progress_pct=35,
+                        detail_text="Running shopper search queries against site search",
+                        overall_progress_pct=83,
+                        active_agent="searcher",
+                    )
+                elif "live search" in low or "simulated" in low or "search audit" in low:
+                    self._update_agent(
+                        job_id,
+                        "searcher",
+                        progress_pct=75,
+                        detail_text="Grading top-10 search relevance & before/after discovery lift",
+                        overall_progress_pct=88,
+                    )
+                elif "synthesizing executive" in low or "exporting" in low:
+                    self._update_agent(
+                        job_id,
+                        "searcher",
+                        status="completed",
+                        progress_pct=100,
+                        metric_label="Queries graded",
+                        detail_text="Measured pre- and post-enrichment search visibility",
+                        overall_progress_pct=92,
+                    )
+                    self._update_agent(
+                        job_id,
+                        "composer",
+                        status="running",
+                        progress_pct=60,
+                        detail_text="Compiling executive dashboard & brand approval queue",
+                        overall_progress_pct=96,
+                        active_agent="composer",
+                    )
+
+            effective_search_mode = (
+                "simulated"
+                if job.mode == "mock"
+                else app_cfg.search_audit_mode
+            )
+            dataset = run_phase2_analysis(
+                run_ctx,
+                search_mode=effective_search_mode,
+                generate_workbooks=app_cfg.generate_backend_workbooks,
+                llm_config=llm_cfg,
+                on_event=_on_phase2_event,
+            )
+
+            # Ensure preceding agents are marked completed even on condensed mock logs
+            for aid in ("auditor", "searcher", "composer"):
+                self._update_agent(job_id, aid, status="completed", progress_pct=100)
+
+            self._update_agent(
+                job_id,
+                "composer",
+                status="completed",
+                progress_pct=100,
+                metric_label=f"{dataset.summary_metrics.get('kpi1', {}).get('after_pct', 0)}% ready",
+                detail_text="Dashboard ready",
+                overall_progress_pct=100,
+                active_agent="composer",
+            )
+            self._update_job(
+                job_id,
+                retailer_preview={
+                    "domain": dataset.meta.domain,
+                    "retailer_name": dataset.meta.retailer_name,
+                    "category_name": dataset.meta.category_name,
+                    "logo_url": dataset.meta.retailer_logo_url or logo_url,
+                    "total_catalog_products": dataset.meta.total_catalog_products,
+                    "sample_size": dataset.meta.sample_size,
+                },
+                status="completed",
+                current_stage="done",
+            )
+            self._append_log(
+                job_id,
+                "phase2",
+                f"Full pipeline complete for {dataset.meta.retailer_name} ({dataset.meta.category_name}) — dashboard ready",
+            )
+            self._set_stage(
+                job_id,
+                "analyze",
+                "done",
+                {
+                    "retailer": dataset.meta.retailer_name,
+                    "category": dataset.meta.category_name,
+                    "kpi1": dataset.summary_metrics.get("kpi1"),
+                    "pilot_lift": dataset.summary_metrics.get("pilot_lift"),
+                },
+            )
+        except Exception as exc:
+            err_msg = str(exc)
+            snap = self.get_job(job_id) or job
+            cur = snap.current_stage
+            if cur in snap.stages:
+                self._set_stage(job_id, cur, "failed", {"error": err_msg})
+            self._update_agent(
+                job_id,
+                snap.active_agent,
+                status="failed",
+                detail_text=err_msg,
+            )
+            self._append_log(job_id, cur, f"Full pipeline failed: {err_msg}", level="error")
             self._update_job(job_id, status="failed", error=err_msg)

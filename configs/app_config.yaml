@@ -1,0 +1,12 @@
+# Central backend pipeline configuration for Dark Data Solutions.
+# Technical settings are managed here so customer-facing UI stays simple.
+pipeline:
+  fetch_mode: live
+  search_audit_mode: live
+  pdp_count: 25
+  max_pages: 150
+  concurrency: 2
+  base_rules_pack: default_pdp_rules.yaml
+  always_synthesize_rules: true
+  generate_backend_workbooks: true
+  core_product_types: []

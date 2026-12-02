@@ -148,6 +148,16 @@ class BrandApprovalItem(BaseModel):
     url: str = ""
 
 
+class ApprovalRecord(BaseModel):
+    """Immutable audit log of one brand/merchant approval action applied in UI."""
+
+    product_n: int
+    attribute: str
+    approved_value: str | None = None
+    status: Literal["approved", "not_applicable"] = "approved"
+    updated_at: str
+
+
 class DashboardMeta(BaseModel):
     """Run & category metadata displayed in the dashboard header."""
 
@@ -156,6 +166,7 @@ class DashboardMeta(BaseModel):
     domain: str
     category_name: str
     input_url: str
+    retailer_logo_url: str | None = None
     captured_date: str
     sample_size: int
     total_catalog_products: int
@@ -176,6 +187,7 @@ class DashboardDataset(BaseModel):
     key_findings: list[str] = Field(default_factory=list)
     listing_issues: list[str] = Field(default_factory=list)
     brand_approval_queue: list[BrandApprovalItem] = Field(default_factory=list)
+    approvals_history: list[ApprovalRecord] = Field(default_factory=list)
     summary_metrics: dict[str, Any] = Field(default_factory=dict)
 
     model_config = {"populate_by_name": True}

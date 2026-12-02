@@ -32,7 +32,12 @@ darkdata-scraper = "darkdata_scraper.cli:app"
 where = ["src"]
 
 [tool.setuptools.package-data]
-darkdata_scraper = ["web/static/*.html", "phase2/templates/*.html"]
+darkdata_scraper = [
+    "web/static/*.html",
+    "web/static/dist/*",
+    "web/static/dist/**/*",
+    "phase2/templates/*.html",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

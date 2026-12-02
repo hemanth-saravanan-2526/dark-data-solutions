@@ -10,7 +10,7 @@ import requests
 from darkdata_scraper.config import OrchestratorConfig
 from darkdata_scraper.models import FetchResult, OrchestratorHealth
 
-PERMANENT_FAILURE_LABELS = frozenset({"not_found"})
+PERMANENT_FAILURE_LABELS = frozenset({"not_found", "unauthorized"})
 
 
 def _parse_int(value: str | int | None, default: int = 0) -> int:
@@ -44,7 +44,7 @@ class OrchestratorClient:
     def _headers(self) -> dict[str, str]:
         headers: dict[str, str] = {}
         if self.config.api_key:
-            headers["x-api-key"] = self.config.api_key
+            headers["X-API-Key"] = self.config.api_key
         return headers
 
     def health_check(self) -> OrchestratorHealth:
@@ -103,6 +103,19 @@ class OrchestratorClient:
                 body = parsed
         except ValueError:
             body = {"error": resp.text[:500]}
+
+        if resp.status_code == 401:
+            return FetchResult(
+                url=url,
+                ok=False,
+                agent_result="unauthorized",
+                strategy=strategy,
+                attempts=attempts,
+                http_status=resp.status_code,
+                upstream_status_code=body.get("status_code"),
+                error=body.get("error") or "Invalid or missing ORCHESTRATOR_API_KEY (HTTP 401).",
+                permanent_failure=True,
+            )
 
         ok = resp.status_code == 200 and agent_result == "success"
         content_encoding = str(body.get("content_encoding") or "text")

@@ -246,6 +246,8 @@ def extract_run_contents(
     on_event: Callable[[str], None] | None = None,
     *,
     auto_synthesize: bool = False,
+    always_synthesize: bool = False,
+    per_run_rules: bool = False,
     site_rules_dir: Path | None = None,
     llm_config: LLMConfig | None = None,
 ) -> ExtractionQAReport:
@@ -274,16 +276,19 @@ def extract_run_contents(
             latest_success[rec["url"]] = rec
 
     first_url = next(iter(latest_success), None)
-    candidate_override = (
-        site_rules_path_for_url(first_url, site_rules_dir=site_rules_dir)
-        if first_url
-        else None
-    )
+    if per_run_rules:
+        candidate_override: Path | None = run_ctx.synthesized_rules_path
+    else:
+        candidate_override = (
+            site_rules_path_for_url(first_url, site_rules_dir=site_rules_dir)
+            if first_url
+            else None
+        )
     had_cached_override = bool(candidate_override and candidate_override.exists())
 
     base_label = rules_path.name if rules_path else "default_pdp_rules.yaml"
     if had_cached_override and candidate_override is not None:
-        _emit(f"Loaded {base_label} + cached site rules ({candidate_override.name})")
+        _emit(f"Loaded {base_label} + site rules ({candidate_override.name})")
     else:
         _emit(f"Loaded extraction rules from {base_label}")
 
@@ -296,19 +301,23 @@ def extract_run_contents(
     )
     _emit(f"Parsed {n_records} HTML snapshots; exporting JSONL, CSV, and QA report")
 
-    if had_cached_override and candidate_override is not None:
+    should_run_llm = (auto_synthesize or always_synthesize) and (
+        not had_cached_override or (always_synthesize and per_run_rules and not run_ctx.synthesized_rules_path.exists())
+    )
+
+    if had_cached_override and candidate_override is not None and not should_run_llm:
         qa_report.site_rules_used = candidate_override.name
         qa_report.llm_synthesis_status = "cached_override"
-    elif auto_synthesize:
+    elif should_run_llm:
         from darkdata_scraper.extraction.rule_synthesizer import (
             should_synthesize,
             synthesize_site_rules_for_run,
         )
 
-        if should_synthesize(qa_report):
+        if always_synthesize or should_synthesize(qa_report):
             cfg = llm_config or LLMConfig()
             if not cfg.configured:
-                _emit("Extraction gaps detected; skipping LLM rule synthesis (OPENAI_API_KEY not set in .env)")
+                _emit("Skipping LLM rule synthesis (OPENAI_API_KEY not set in .env)")
                 qa_report.llm_synthesis_status = "skipped_no_api_key"
             else:
                 try:
@@ -316,8 +325,10 @@ def extract_run_contents(
                         run_ctx,
                         base_rules_path=rules_path,
                         site_rules_dir=site_rules_dir,
+                        output_path=candidate_override if per_run_rules else None,
                         llm_config=cfg,
-                        force=False,
+                        force=per_run_rules,
+                        always_run=always_synthesize,
                         on_event=on_event,
                     )
                     qa_report.llm_synthesis_status = syn.status
@@ -331,7 +342,7 @@ def extract_run_contents(
                         )
                         qa_report.site_rules_used = candidate_override.name
                         qa_report.llm_synthesis_status = "synthesized"
-                        _emit(f"Re-extracted {qa_report.total_pages} products with cached {candidate_override.name}")
+                        _emit(f"Re-extracted {qa_report.total_pages} products with {candidate_override.name}")
                 except Exception as exc:
                     _emit(f"LLM rule synthesis failed safely (keeping deterministic output): {exc}")
                     qa_report.llm_synthesis_status = "error"

@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SITE_CONFIG_PATH = PACKAGE_ROOT / "configs" / "default_site.yaml"
+DEFAULT_APP_CONFIG_PATH = PACKAGE_ROOT / "configs" / "app_config.yaml"
 DEFAULT_RULES_PATH = PACKAGE_ROOT / "configs" / "rules" / "default_pdp_rules.yaml"
 SITE_RULES_DIR = PACKAGE_ROOT / "configs" / "rules" / "sites"
 
@@ -205,19 +206,64 @@ def load_site_profile(config_path: Path | None = None) -> SiteProfile:
     return SiteProfile.model_validate(data)
 
 
+class AppPipelineConfig(BaseModel):
+    """Centralized backend pipeline defaults loaded from configs/app_config.yaml."""
+
+    fetch_mode: str = "live"
+    search_audit_mode: str = "live"
+    pdp_count: int = 25
+    max_pages: int = 150
+    concurrency: int = 2
+    base_rules_pack: str = "default_pdp_rules.yaml"
+    always_synthesize_rules: bool = True
+    generate_backend_workbooks: bool = True
+    core_product_types: list[str] = Field(default_factory=list)
+
+
+def load_app_config(config_path: Path | None = None) -> AppPipelineConfig:
+    """Load central backend settings from configs/app_config.yaml."""
+    path = config_path or DEFAULT_APP_CONFIG_PATH
+    if not path.exists():
+        return AppPipelineConfig()
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    if isinstance(data, dict) and isinstance(data.get("pipeline"), dict):
+        data = data["pipeline"]
+    return AppPipelineConfig.model_validate(data)
+
+
 class OrchestratorConfig(BaseModel):
     """Runtime settings for the Orchestration Agent API client."""
 
-    base_url: str = Field(
-        default_factory=lambda: os.environ.get("ORCH_API_URL", "http://34.200.125.158:8050").rstrip("/")
-    )
-    api_key: str | None = Field(default_factory=lambda: os.environ.get("ORCH_API_KEY") or None)
+    base_url: str = "http://34.200.125.158:8050"
+    api_key: str | None = None
     timeout_seconds: float = 250.0
     health_timeout_seconds: float = 15.0
     concurrency: int = 2
     consecutive_error_pause_threshold: int = 5
     backoff_seconds: tuple[float, ...] = (10.0, 30.0, 60.0)
     compress_html: bool = False
+
+    def model_post_init(self, __context: Any) -> None:
+        load_local_env()
+        if "base_url" not in self.model_fields_set:
+            env_url = (
+                os.environ.get("ORCHESTRATOR_API_URL")
+                or os.environ.get("ORCH_API_URL")
+                or ""
+            ).strip()
+            if env_url:
+                self.base_url = env_url.rstrip("/")
+        else:
+            self.base_url = self.base_url.rstrip("/")
+        if "api_key" not in self.model_fields_set:
+            env_key = (
+                os.environ.get("ORCHESTRATOR_API_KEY")
+                or os.environ.get("ORCH_API_KEY")
+                or ""
+            ).strip()
+            self.api_key = env_key or None
+        elif isinstance(self.api_key, str):
+            self.api_key = self.api_key.strip() or None
 
 
 def _env_bool(key: str, default: bool) -> bool:
@@ -352,3 +398,19 @@ class RunContext:
     @property
     def workbooks_dir(self) -> Path:
         return self.run_dir / "workbooks"
+
+    @property
+    def synthesized_rules_path(self) -> Path:
+        return self.run_dir / "synthesized_rules.yaml"
+
+    @property
+    def backend_log_path(self) -> Path:
+        return self.run_dir / "backend.log"
+
+    def find_retailer_logo(self) -> Path | None:
+        """Return the cached retailer logo file inside the run workspace if present."""
+        for ext in ("png", "svg", "jpg", "jpeg", "webp", "ico"):
+            candidate = self.run_dir / f"retailer_logo.{ext}"
+            if candidate.exists() and candidate.is_file():
+                return candidate
+        return None
