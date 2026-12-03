@@ -18,7 +18,7 @@ def test_web_app_end_to_end_mock_job_and_downloads(tmp_path: Path):
     st, ctype, body, _ = app.handle_get("/")
     assert st == 200
     assert "text/html" in ctype
-    assert b"Dark Data Solutions" in body
+    assert b"Dark Data Solution" in body
 
     st, _, body, _ = app.handle_get("/api/rules")
     assert st == 200

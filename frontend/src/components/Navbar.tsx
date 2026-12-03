@@ -21,7 +21,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           type="button"
           onClick={onGoHome}
           className="group flex items-center gap-3 text-left focus:outline-none"
-          aria-label="Dark Data Solutions Home"
+          aria-label="Dark Data Solution Home"
         >
           <img
             src="./mobius-logo.png"
@@ -31,10 +31,10 @@ export const Navbar: React.FC<NavbarProps> = ({
           <span className="hidden h-6 w-px bg-[#e5e5e5] sm:block" />
           <div className="hidden sm:flex flex-col">
             <span className="text-[13px] font-bold tracking-tight text-black">
-              Dark Data Solutions
+              Dark Data Solution
             </span>
             <span className="text-[11px] font-medium text-[#4a5b6d]">
-              Catalog &amp; Search Intelligence
+              Catalogue &amp; Search
             </span>
           </div>
         </button>

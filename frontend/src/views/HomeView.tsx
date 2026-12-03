@@ -2,13 +2,13 @@ import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   ArrowDown,
+  ArrowDownWideNarrow,
   ArrowRight,
   CheckCircle2,
-  DatabaseZap,
+  FileSearch,
   Globe,
-  SearchCheck,
-  ShieldCheck,
   Sparkles,
+  SquareSplitHorizontal,
 } from 'lucide-react';
 import type { DashboardSummaryCard } from '../types';
 import { RetailerLogo } from '../components/RetailerLogo';
@@ -37,7 +37,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
     e.preventDefault();
     const trimmed = urlInput.trim();
     if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
-      setLocalError('Please enter a full category listing URL starting with https://');
+      setLocalError('Please enter a full category URL starting with https://');
       return;
     }
     setLocalError(null);
@@ -81,7 +81,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 >
                   We make them{' '}
                   <span className="relative inline-block italic text-[#ff7a00]">
-                    searchable.
+                    discoverable.
                     <svg
                       aria-hidden="true"
                       viewBox="0 0 210 14"
@@ -121,13 +121,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 </p>
               </motion.div>
 
-              {/* Single Listing URL Form */}
+              {/* Single Category URL Form */}
               <form onSubmit={handleSubmit} className="mt-7">
                 <label
                   htmlFor="listing-url-input"
                   className="block text-[11px] font-bold uppercase tracking-[0.09em] text-[#4a5b6d]"
                 >
-                  Category or Listing Page URL
+                  Category URL
                 </label>
                 <div className="mt-2 flex flex-col gap-2.5 rounded-[14px] border border-[#d6dce4] bg-white p-2 shadow-[0_12px_32px_-12px_rgba(15,23,42,0.12)] transition-all sm:flex-row sm:items-center focus-within:border-[#ff7a00] focus-within:ring-4 focus-within:ring-[#ff7a00]/10">
                   <div className="flex flex-1 items-center gap-2.5 px-3">
@@ -137,7 +137,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       type="url"
                       value={urlInput}
                       onChange={(e) => setUrlInput(e.target.value)}
-                      placeholder="https://www.retailer.com/category-listing-page"
+                      placeholder="https://www.retailer.com/category"
                       disabled={submitting}
                       className="w-full bg-transparent py-2 text-[15px] text-black placeholder-[#4a5b6d]/60 focus:outline-none disabled:opacity-60"
                       required
@@ -274,29 +274,29 @@ export const HomeView: React.FC<HomeViewProps> = ({
       <section className="mx-auto max-w-[1280px] px-4 py-14 sm:px-6 lg:px-8">
         <div className="max-w-[660px]">
           <span className="text-[12px] font-bold uppercase tracking-[0.08em] text-[#ff7a00]">
-            Autonomous Merchandising Intelligence
+            SEE YOUR DARK DATA
           </span>
           <h2 className="mt-2 font-editorial text-[30px] font-semibold text-black sm:text-[34px]">
-            Built to diagnose catalog gaps cleanly across every retail vertical.
+            One category link in. Your dark data report out.
           </h2>
         </div>
 
         <div className="mt-8 grid grid-cols-1 gap-6 md:grid-cols-3">
           {[
             {
-              icon: DatabaseZap,
-              title: 'Extract Hidden Specs',
-              body: 'AI agents analyze full product pages for your category—recovering structured specs trapped inside paragraphs, tables, and hidden JSON.',
+              icon: ArrowDownWideNarrow,
+              title: '25 Products, Fairly Picked',
+              body: 'Best sellers and long-tail products from your category, chosen by a fixed rule. No cherry-picking.',
             },
             {
-              icon: SearchCheck,
-              title: 'Audit Live Site Search',
-              body: 'Automatically benchmarks high-intent shopper queries against your live search results to measure mismatch rate and discovery lift.',
+              icon: SquareSplitHorizontal,
+              title: 'Every Fact, Before and After',
+              body: "See which product facts your filters and search use today, what's hidden in page text, and what changes once it's fixed.",
             },
             {
-              icon: ShieldCheck,
-              title: 'Interactive Brand Approval',
-              body: 'Surface unconfirmed details or contradictions directly in the dashboard so brand & catalog teams can approve values in one click.',
+              icon: FileSearch,
+              title: 'Searches and Pages, Side by Side',
+              body: 'Real shopper searches tested on your live site, and every product page shown as it is today and as it could be.',
             },
           ].map((card) => {
             const Icon = card.icon;
@@ -322,14 +322,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <div className="flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-end">
             <div>
               <span className="text-[12px] font-bold uppercase tracking-[0.08em] text-[#ff7a00]">
-                Previously Generated Dashboards
+                YOUR REPORTS
               </span>
               <h2 className="mt-1.5 font-editorial text-[28px] font-semibold text-black sm:text-[32px]">
-                Recent Store Audits
+                Your Category Reports
               </h2>
             </div>
             <span className="text-[13px] font-medium text-[#4a5b6d]">
-              {dashboards.length} store {dashboards.length === 1 ? 'report' : 'reports'} ready
+              {dashboards.length} {dashboards.length === 1 ? 'report' : 'reports'} ready
             </span>
           </div>
 

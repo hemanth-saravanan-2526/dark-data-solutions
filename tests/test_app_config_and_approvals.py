@@ -251,7 +251,7 @@ def test_web_app_serves_react_bundle_dashboards_and_approvals(tmp_path: Path):
     st, ctype, html_body, _ = app.handle_get("/")
     assert st == 200
     assert "text/html" in ctype
-    assert b"Dark Data Solutions" in html_body
+    assert b"Dark Data Solution" in html_body
 
     st, logo_ctype, logo_bytes, _ = app.handle_get("/mobius-logo.png")
     assert st == 200

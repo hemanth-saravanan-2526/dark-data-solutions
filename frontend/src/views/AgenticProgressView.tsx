@@ -2,30 +2,35 @@ import React from 'react';
 import { motion } from 'framer-motion';
 import {
   AlertCircle,
-  BrainCircuit,
+  ArrowDownWideNarrow,
   CheckCircle2,
-  Compass,
-  FileSearch,
-  Layers,
+  FileText,
+  LayoutDashboard,
   Loader2,
   Search,
-  Sparkles,
+  Tag,
+  TextSearch,
 } from 'lucide-react';
-import type { AgentNodeState, ScrapeJobState } from '../types';
+import type { ScrapeJobState } from '../types';
 import { RetailerLogo } from '../components/RetailerLogo';
+import {
+  buildProgressSteps,
+  formatStartTime,
+  type StepIconId,
+} from './progressStepMapper';
 
 interface AgenticProgressViewProps {
   job: ScrapeJobState;
   onCancelToHome: () => void;
 }
 
-const AGENT_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
-  scout: Compass,
-  collector: Layers,
-  architect: BrainCircuit,
-  auditor: FileSearch,
-  searcher: Search,
-  composer: Sparkles,
+const STEP_ICONS: Record<StepIconId, React.ComponentType<{ className?: string }>> = {
+  sampling: ArrowDownWideNarrow,
+  deep_read: FileText,
+  dark_data: Search,
+  enrichment: Tag,
+  search_test: TextSearch,
+  impact_report: LayoutDashboard,
 };
 
 export const AgenticProgressView: React.FC<AgenticProgressViewProps> = ({
@@ -33,12 +38,17 @@ export const AgenticProgressView: React.FC<AgenticProgressViewProps> = ({
   onCancelToHome,
 }) => {
   const preview = job.retailer_preview || {};
-  const displayName = preview.retailer_name || preview.domain || 'Store Catalog';
+  const displayName = preview.retailer_name || preview.domain || 'Store Category';
+  const headingTitle = preview.category_name
+    ? `${displayName} · ${preview.category_name}`
+    : displayName;
+  const { steps, activeStepNumber } = buildProgressSteps(job);
+  const startTime = formatStartTime(job.created_at);
 
   return (
     <div className="min-h-[calc(100vh-140px)] bg-[#f8f8f8] py-12">
       <div className="mx-auto max-w-[1040px] px-4 sm:px-6 lg:px-8">
-        {/* Top Mission Control Card */}
+        {/* Top Run Overview Card */}
         <motion.div
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
@@ -63,29 +73,29 @@ export const AgenticProgressView: React.FC<AgenticProgressViewProps> = ({
                     ) : (
                       <>
                         <span className="h-2 w-2 animate-pulse rounded-full bg-[#ff7a00]" />
-                        Multi-Agent Swarm Active
+                        Analysing Your Category
                       </>
                     )}
                   </span>
                   {preview.total_catalog_products ? (
                     <span className="rounded-[3px] bg-[#f2f3f5] px-2 py-0.5 text-[11px] font-semibold text-[#4a5b6d]">
-                      {preview.total_catalog_products.toLocaleString()} catalog products detected
+                      {preview.total_catalog_products.toLocaleString()} category products detected
                     </span>
                   ) : null}
                 </div>
                 <h1 className="mt-1.5 truncate font-editorial text-[28px] font-semibold text-black sm:text-[32px]">
-                  {displayName}
+                  {headingTitle}
                 </h1>
                 <p className="truncate text-[13px] text-[#4a5b6d]">{job.url}</p>
               </div>
             </div>
 
             <div className="flex shrink-0 flex-col items-start sm:items-end">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-[#4a5b6d]">
-                Overall Progress
-              </span>
-              <span className="mt-0.5 text-[34px] font-extrabold leading-none text-black">
+              <span className="text-[36px] font-extrabold leading-none text-black">
                 {job.overall_progress_pct}%
+              </span>
+              <span className="mt-1.5 text-[12px] font-semibold text-[#4a5b6d]">
+                Step {activeStepNumber} of 6
               </span>
             </div>
           </div>
@@ -102,6 +112,17 @@ export const AgenticProgressView: React.FC<AgenticProgressViewProps> = ({
             />
           </div>
 
+          <div className="mt-3 flex flex-col gap-1 text-[12.5px] text-[#4a5b6d] sm:flex-row sm:items-center sm:justify-between">
+            <span>
+              You can leave this page; your report will appear in Saved Reports.
+            </span>
+            {startTime && (
+              <span className="shrink-0 font-medium text-[#212121]">
+                Started {startTime}
+              </span>
+            )}
+          </div>
+
           {job.status === 'failed' && (
             <div className="mt-6 flex flex-col items-start justify-between gap-4 rounded-[14px] border border-red-200 bg-red-50 p-4 sm:flex-row sm:items-center">
               <div>
@@ -109,7 +130,7 @@ export const AgenticProgressView: React.FC<AgenticProgressViewProps> = ({
                   We encountered an issue analyzing this URL
                 </p>
                 <p className="mt-0.5 text-[13px] text-red-700">
-                  {job.error || 'Please verify the category listing URL and try again.'}
+                  {job.error || 'Please verify the category URL and try again.'}
                 </p>
               </div>
               <button
@@ -123,17 +144,17 @@ export const AgenticProgressView: React.FC<AgenticProgressViewProps> = ({
           )}
         </motion.div>
 
-        {/* 6-Agent Visual Constellation Grid */}
+        {/* 6-Step Progress Grid */}
         <div className="mt-8 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {job.agents.map((agent: AgentNodeState, idx: number) => {
-            const Icon = AGENT_ICONS[agent.id] || Sparkles;
-            const isRunning = agent.status === 'running';
-            const isDone = agent.status === 'completed';
-            const isFailed = agent.status === 'failed';
+          {steps.map((step, idx) => {
+            const Icon = STEP_ICONS[step.icon];
+            const isRunning = step.status === 'running';
+            const isDone = step.status === 'completed';
+            const isFailed = step.status === 'failed';
 
             return (
               <motion.div
-                key={agent.id}
+                key={step.id}
                 initial={{ opacity: 0, y: 14 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ delay: idx * 0.05 }}
@@ -141,21 +162,21 @@ export const AgenticProgressView: React.FC<AgenticProgressViewProps> = ({
                   isRunning
                     ? 'border-[#d36500] bg-[#fff7f2] shadow-[0_4px_12px_rgba(0,0,0,0.08)]'
                     : isDone
-                      ? 'border-[#e5e5e5] bg-white'
+                      ? 'border-[#cfe9d9] bg-white'
                       : isFailed
                         ? 'border-red-300 bg-red-50/40'
-                        : 'border-[#e5e5e5] bg-white/75 opacity-80'
+                        : 'border-[#e5e5e5] bg-white/80 opacity-85'
                 }`}
               >
                 <div>
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3">
                       <div
-                        className={`flex h-10 w-10 items-center justify-center rounded-[10px] ${
+                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] ${
                           isRunning
                             ? 'bg-[#ff7a00] text-white'
                             : isDone
-                              ? 'bg-[#2b3036] text-white'
+                              ? 'bg-emerald-50 text-emerald-700'
                               : isFailed
                                 ? 'bg-red-600 text-white'
                                 : 'bg-[#f2f3f5] text-[#4a5b6d]'
@@ -164,44 +185,61 @@ export const AgenticProgressView: React.FC<AgenticProgressViewProps> = ({
                         <Icon className="h-5 w-5" />
                       </div>
                       <div>
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-[#4a5b6d]">
-                          Agent {idx + 1}
+                        <span className="text-[10.5px] font-bold uppercase tracking-[0.1em] text-[#4a5b6d]">
+                          STEP {step.stepNumber}
                         </span>
-                        <h3 className="text-[15px] font-bold text-black">{agent.title}</h3>
+                        <h3 className="text-[16px] font-bold leading-snug text-black">
+                          {step.title}
+                        </h3>
                       </div>
                     </div>
 
                     {isRunning ? (
-                      <Loader2 className="h-5 w-5 animate-spin text-[#ff7a00]" />
+                      <Loader2 className="h-5 w-5 shrink-0 animate-spin text-[#ff7a00]" />
                     ) : isDone ? (
-                      <CheckCircle2 className="h-5 w-5 text-emerald-600" />
+                      <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
                     ) : isFailed ? (
-                      <AlertCircle className="h-5 w-5 text-red-600" />
+                      <AlertCircle className="h-5 w-5 shrink-0 text-red-600" />
                     ) : (
-                      <span className="h-2.5 w-2.5 rounded-full bg-[#cccccc]" />
+                      <span className="mt-1 h-2.5 w-2.5 shrink-0 rounded-full bg-[#cccccc]" />
                     )}
                   </div>
 
-                  <p className="mt-3 text-[12px] font-medium text-[#4a5b6d]">{agent.subtitle}</p>
+                  <p className="mt-3 min-h-[38px] text-[12.5px] font-medium leading-relaxed text-[#4a5b6d]">
+                    {step.description}
+                  </p>
 
                   <div
-                    className={`mt-3 rounded-[10px] border px-3 py-2.5 text-[12px] ${
+                    className={`mt-3 flex min-h-[44px] items-center rounded-[10px] border px-3 py-2 text-[12.5px] ${
                       isRunning
-                        ? 'border-[#d36500]/25 bg-white text-black'
-                        : 'border-[#e5e5e5] bg-[#f8f8f8] text-[#4a5b6d]'
+                        ? 'border-[#d36500]/25 bg-white font-medium text-black'
+                        : isDone
+                          ? 'border-emerald-200 bg-emerald-50/70 font-semibold text-emerald-800'
+                          : isFailed
+                            ? 'border-red-200 bg-red-50 font-medium text-red-700'
+                            : 'border-[#e5e5e5] bg-[#f8f8f8] text-[#4a5b6d]'
                     }`}
                   >
-                    {agent.detail_text}
+                    {step.boxText}
                   </div>
                 </div>
 
                 <div className="mt-4">
-                  <div className="mb-1.5 flex items-center justify-between text-[11px] font-semibold">
-                    <span className={isRunning ? 'text-[#d36500]' : 'text-[#4a5b6d]'}>
-                      {agent.metric_label ||
-                        (isDone ? 'Completed' : isRunning ? 'In progress...' : 'Queued')}
+                  <div className="mb-1.5 flex items-center justify-between text-[11.5px] font-semibold">
+                    <span
+                      className={
+                        isRunning
+                          ? 'text-[#d36500]'
+                          : isDone
+                            ? 'text-emerald-700'
+                            : isFailed
+                              ? 'text-red-700'
+                              : 'text-[#4a5b6d]'
+                      }
+                    >
+                      {step.footerLabel}
                     </span>
-                    <span className="text-black">{agent.progress_pct}%</span>
+                    <span className="text-black">{step.progressPct}%</span>
                   </div>
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#e5e5e5]">
                     <motion.div
@@ -215,7 +253,7 @@ export const AgenticProgressView: React.FC<AgenticProgressViewProps> = ({
                               : 'bg-[#cccccc]'
                       }`}
                       initial={{ width: 0 }}
-                      animate={{ width: `${agent.progress_pct}%` }}
+                      animate={{ width: `${step.progressPct}%` }}
                       transition={{ duration: 0.35 }}
                     />
                   </div>

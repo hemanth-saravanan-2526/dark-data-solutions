@@ -242,6 +242,18 @@ export interface AgentNodeState {
   detail_text: string;
 }
 
+export interface JobLogEntry {
+  ts: string;
+  stage: string;
+  level: string;
+  message: string;
+}
+
+export interface JobStageInfo {
+  status: string;
+  summary?: Record<string, unknown> | null;
+}
+
 export interface ScrapeJobState {
   job_id: string;
   run_id: string;
@@ -251,6 +263,7 @@ export interface ScrapeJobState {
   current_stage: string;
   active_agent: string;
   overall_progress_pct: number;
+  limit?: number | null;
   retailer_preview: {
     domain?: string;
     retailer_name?: string;
@@ -260,9 +273,13 @@ export interface ScrapeJobState {
     sample_size?: number;
   };
   agents: AgentNodeState[];
+  stages?: Record<string, JobStageInfo>;
+  logs?: JobLogEntry[];
   fetch_done: number;
   fetch_total: number;
   error: string | null;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface ApprovalUpdatePayload {

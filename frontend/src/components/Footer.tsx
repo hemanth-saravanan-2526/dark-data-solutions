@@ -12,7 +12,7 @@ export const Footer: React.FC = () => {
           />
           <span className="h-5 w-px bg-[#cccccc]" />
           <p className="text-[13px] font-medium text-[#4a5b6d]">
-            Dark Data Solutions · Automated Catalog &amp; Search Intelligence
+            Dark Data Solution · Automated Catalogue &amp; Search
           </p>
         </div>
         <p className="text-[12px] text-[#4a5b6d]">
