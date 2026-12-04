@@ -214,9 +214,11 @@ def test_phase2_pipeline_workbooks_html_and_web_api(tmp_path: Path, monkeypatch)
 
     html_out = ctx.dashboard_html_path.read_text(encoding="utf-8")
     assert "DASHBOARD_DATA" in html_out
+    assert "window.DASHBOARD_DATA" in html_out
+    assert "data:image/png;base64," in html_out
     # </script> in product description must be escaped cleanly
     assert "<\\/script>" in html_out
-    assert "#ea580c" in html_out.lower()
+    assert "#ff7a00" in html_out.lower()
 
     # Verify all 4 formula-driven Excel workbooks
     wb1_path = ctx.workbooks_dir / "1_BEFORE_Product_Audit.xlsx"

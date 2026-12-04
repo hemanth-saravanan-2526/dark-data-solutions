@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any, Callable
 
-from darkdata_scraper.phase2.llm_client import Phase2LLMClient
+from darkdata_scraper.phase2.llm_client import Phase2LLMClient, call_phase2_json
 from darkdata_scraper.phase2.models import (
     AfterAttributeState,
     AuditedProduct,
@@ -272,7 +272,8 @@ def audit_and_enrich_products(
             _compact_product_for_audit(p, start + idx + 1)
             for idx, p in enumerate(chunk)
         ]
-        resp = llm_client.complete_json(
+        resp = call_phase2_json(
+            llm_client,
             _AUDIT_SYSTEM_PROMPT,
             {
                 "schema": schema_dict,
@@ -280,6 +281,8 @@ def audit_and_enrich_products(
                 "zero_info_specs": zero_info,
                 "products": compact_batch,
             },
+            step_key="enrichment",
+            operation=f"product_audit_enrich_batch_{b_idx}",
         )
         for item in resp.get("products") or []:
             if isinstance(item, dict) and item.get("n") is not None:

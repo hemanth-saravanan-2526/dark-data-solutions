@@ -8,8 +8,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 from darkdata_scraper.config import LLMConfig, RunContext, load_app_config
+from darkdata_scraper.cost_tracker import RunCostTracker
 from darkdata_scraper.phase2.dashboard_renderer import render_dashboard_html
-from darkdata_scraper.phase2.llm_client import Phase2LLMClient
+from darkdata_scraper.phase2.llm_client import Phase2LLMClient, call_phase2_json
 from darkdata_scraper.phase2.logo_extractor import ensure_retailer_logo_url
 from darkdata_scraper.phase2.metrics import compute_summary_metrics
 from darkdata_scraper.phase2.models import (
@@ -74,7 +75,8 @@ def _generate_executive_findings(
         for q in queries
     ][:8]
     try:
-        resp = llm_client.complete_json(
+        resp = call_phase2_json(
+            llm_client,
             _FINDINGS_SYSTEM_PROMPT,
             {
                 "retailer_name": schema.retailer_name,
@@ -85,6 +87,8 @@ def _generate_executive_findings(
                 "listing_issues": listing_issues,
                 "top_queries": top_bad_queries,
             },
+            step_key="impact_report",
+            operation="executive_findings",
         )
         findings = [str(f).strip() for f in (resp.get("key_findings") or []) if str(f).strip()]
         extra_li = [str(x).strip() for x in (resp.get("listing_issues") or []) if str(x).strip()]
@@ -111,6 +115,7 @@ def run_phase2_analysis(
     search_mode: str | None = None,
     generate_workbooks: bool | None = None,
     llm_config: LLMConfig | None = None,
+    cost_tracker: RunCostTracker | None = None,
     on_event: Callable[[str], None] | None = None,
 ) -> DashboardDataset:
     """
@@ -168,98 +173,110 @@ def run_phase2_analysis(
     )
 
     cfg = llm_config or LLMConfig()
-    llm_client = Phase2LLMClient(cfg)
+    tracker = cost_tracker or RunCostTracker(run_ctx)
+    llm_client = Phase2LLMClient(cfg, cost_tracker=tracker)
     _emit(f"Starting Phase 2 Dark Data Intelligence using model={cfg.effective_phase2_model}")
 
-    # Step 1: Dynamic Category & Decision Schema Discovery
-    schema = discover_category_schema(raw_products, listing_filters, input_url, llm_client, on_event=_emit)
-    _emit(
-        f"Schema discovered for {schema.retailer_name} · {schema.category_name}: "
-        f"{len(schema.filter_attrs)} baseline filters, {len(schema.decision_attrs)} decision attributes"
-    )
+    run_succeeded = False
+    try:
+        # Step 1: Dynamic Category & Decision Schema Discovery
+        schema = discover_category_schema(raw_products, listing_filters, input_url, llm_client, on_event=_emit)
+        _emit(
+            f"Schema discovered for {schema.retailer_name} · {schema.category_name}: "
+            f"{len(schema.filter_attrs)} baseline filters, {len(schema.decision_attrs)} decision attributes"
+        )
 
-    # Step 2: Batched BEFORE Audit + Contradictions + Grounded AFTER Enrichment
-    audited_products, approval_queue, listing_issues = audit_and_enrich_products(
-        schema,
-        raw_products,
-        listing_filters,
-        llm_client,
-        on_event=_emit,
-    )
-    _emit(
-        f"Audited {len(audited_products)} products · flagged {sum(len(p.issues) for p in audited_products)} issues · "
-        f"queued {len(approval_queue)} items for brand approval"
-    )
+        # Step 2: Batched BEFORE Audit + Contradictions + Grounded AFTER Enrichment
+        audited_products, approval_queue, listing_issues = audit_and_enrich_products(
+            schema,
+            raw_products,
+            listing_filters,
+            llm_client,
+            on_event=_emit,
+        )
+        _emit(
+            f"Audited {len(audited_products)} products · flagged {sum(len(p.issues) for p in audited_products)} issues · "
+            f"queued {len(approval_queue)} items for brand approval"
+        )
 
-    # Step 3: Search Discovery Audit & Simulation
-    queries, actual_search_mode = generate_and_run_search_audit(
-        schema,
-        audited_products,
-        llm_client,
-        search_mode=effective_search_mode,
-        total_catalog=total_catalog,
-        run_id=run_ctx.run_id,
-        on_event=_emit,
-    )
+        # Step 3: Search Discovery Audit & Simulation
+        queries, actual_search_mode = generate_and_run_search_audit(
+            schema,
+            audited_products,
+            llm_client,
+            search_mode=effective_search_mode,
+            total_catalog=total_catalog,
+            run_id=run_ctx.run_id,
+            on_event=_emit,
+        )
 
-    # Step 4: Deterministic Metrics + Executive Key Findings
-    summary_metrics = compute_summary_metrics(schema, audited_products, queries)
-    _emit("Synthesizing executive key findings...")
-    key_findings, listing_issues = _generate_executive_findings(
-        schema,
-        audited_products,
-        queries,
-        summary_metrics,
-        listing_issues,
-        llm_client,
-    )
+        # Step 4: Deterministic Metrics + Executive Key Findings
+        summary_metrics = compute_summary_metrics(schema, audited_products, queries)
+        _emit("Synthesizing executive key findings...")
+        key_findings, listing_issues = _generate_executive_findings(
+            schema,
+            audited_products,
+            queries,
+            summary_metrics,
+            listing_issues,
+            llm_client,
+        )
 
-    retailer_logo_url = ensure_retailer_logo_url(run_ctx, input_url=input_url)
+        retailer_logo_url = ensure_retailer_logo_url(run_ctx, input_url=input_url)
 
-    meta = DashboardMeta(
-        run_id=run_ctx.run_id,
-        retailer_name=schema.retailer_name,
-        domain=schema.domain,
-        category_name=schema.category_name,
-        input_url=input_url,
-        retailer_logo_url=retailer_logo_url,
-        captured_date=captured_date,
-        sample_size=len(audited_products),
-        total_catalog_products=total_catalog,
-        currency_code=schema.currency_code,
-        currency_symbol=schema.currency_symbol,
-        search_mode=actual_search_mode,  # type: ignore[arg-type]
-        model_used=cfg.effective_phase2_model,
-        generated_at=datetime.now(timezone.utc).isoformat(),
-    )
+        meta = DashboardMeta(
+            run_id=run_ctx.run_id,
+            retailer_name=schema.retailer_name,
+            domain=schema.domain,
+            category_name=schema.category_name,
+            input_url=input_url,
+            retailer_logo_url=retailer_logo_url,
+            captured_date=captured_date,
+            sample_size=len(audited_products),
+            total_catalog_products=total_catalog,
+            currency_code=schema.currency_code,
+            currency_symbol=schema.currency_symbol,
+            search_mode=actual_search_mode,  # type: ignore[arg-type]
+            model_used=cfg.effective_phase2_model,
+            generated_at=datetime.now(timezone.utc).isoformat(),
+        )
 
-    dataset = DashboardDataset(
-        meta=meta,
-        schema=schema,
-        products=audited_products,
-        queries=queries,
-        key_findings=key_findings,
-        listing_issues=listing_issues,
-        brand_approval_queue=approval_queue,
-        summary_metrics=summary_metrics,
-    )
+        dataset = DashboardDataset(
+            meta=meta,
+            schema=schema,
+            products=audited_products,
+            queries=queries,
+            key_findings=key_findings,
+            listing_issues=listing_issues,
+            brand_approval_queue=approval_queue,
+            summary_metrics=summary_metrics,
+        )
 
-    # Step 5: Persist dashboard_data.json, standalone White & Orange HTML, CSV, and 4 Workbooks
-    run_ctx.dashboard_data_path.write_text(
-        dataset.model_dump_json(indent=2, by_alias=True),
-        encoding="utf-8",
-    )
-    render_dashboard_html(dataset, run_ctx.dashboard_html_path)
-    if effective_generate_workbooks:
-        _emit("Exporting 4 formula-driven Excel workbooks + brand approval CSV...")
-        export_phase2_workbooks(run_ctx, dataset)
-    else:
-        export_brand_approval_csv(dataset, run_ctx.brand_approval_csv_path)
+        # Step 5: Persist dashboard_data.json, standalone White & Orange HTML, CSV, and 4 Workbooks
+        run_ctx.dashboard_data_path.write_text(
+            dataset.model_dump_json(indent=2, by_alias=True),
+            encoding="utf-8",
+        )
+        render_dashboard_html(dataset, run_ctx.dashboard_html_path)
+        if effective_generate_workbooks:
+            _emit("Exporting 4 formula-driven Excel workbooks + brand approval CSV...")
+            export_phase2_workbooks(run_ctx, dataset)
+        else:
+            export_brand_approval_csv(dataset, run_ctx.brand_approval_csv_path)
 
-    _emit(
-        f"Phase 2 complete: Decision coverage {summary_metrics['kpi1']['today_pct']}% -> "
-        f"{summary_metrics['kpi1']['after_pct']}% | Pilot search lift "
-        f"{summary_metrics['pilot_lift']['found_today']} -> {summary_metrics['pilot_lift']['found_after']} of "
-        f"{summary_metrics['pilot_lift']['total_pairs']}"
-    )
-    return dataset
+        _emit(
+            f"Phase 2 complete: Decision coverage {summary_metrics['kpi1']['today_pct']}% -> "
+            f"{summary_metrics['kpi1']['after_pct']}% | Pilot search lift "
+            f"{summary_metrics['pilot_lift']['found_today']} -> {summary_metrics['pilot_lift']['found_after']} of "
+            f"{summary_metrics['pilot_lift']['total_pairs']}"
+        )
+        run_succeeded = True
+        return dataset
+    finally:
+        try:
+            tracker.write_reports(
+                run_status="completed" if run_succeeded else "failed",
+                sample_size=len(raw_products),
+            )
+        except Exception:
+            pass

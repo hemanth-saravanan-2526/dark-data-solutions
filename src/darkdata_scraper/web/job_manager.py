@@ -22,6 +22,7 @@ from darkdata_scraper.config import (
     load_app_config,
     load_site_profile,
 )
+from darkdata_scraper.cost_tracker import RunCostTracker
 from darkdata_scraper.discovery.link_extractor import discover_pdp_links
 from darkdata_scraper.discovery.page_fetcher import (
     ListingPageFetcher,
@@ -307,6 +308,10 @@ class JobManager:
         self._set_stage(job_id, "discover", "running")
         self._append_log(job_id, "discover", f"Initialized run workspace: {run_ctx.run_id}")
 
+        cost_tracker = RunCostTracker(run_ctx)
+        final_status = "failed"
+        sample_size_for_cost: int | None = None
+
         try:
             profile = load_site_profile()
             orch_cfg = OrchestratorConfig(concurrency=job.concurrency)
@@ -408,7 +413,9 @@ class JobManager:
                 on_event=lambda msg: self._append_log(job_id, "extract", msg),
                 auto_synthesize=llm_cfg.auto_synthesize,
                 llm_config=llm_cfg,
+                cost_tracker=cost_tracker,
             )
+            sample_size_for_cost = qa_report.total_pages
             self._set_stage(job_id, "extract", "done", qa_report.model_dump())
 
             summary = RunSummary(
@@ -430,6 +437,7 @@ class JobManager:
                 f"Pipeline complete: {qa_report.total_pages} products extracted with {qa_report.pages_with_missing_required} missing required.",
             )
             self._update_job(job_id, status="completed", current_stage="done")
+            final_status = "completed"
 
         except Exception as exc:
             err_msg = str(exc)
@@ -438,6 +446,14 @@ class JobManager:
                 self._set_stage(job_id, cur, "failed", {"error": err_msg})
             self._append_log(job_id, cur, f"Job failed: {err_msg}", level="error")
             self._update_job(job_id, status="failed", error=err_msg)
+        finally:
+            try:
+                cost_tracker.write_reports(
+                    run_status=final_status,
+                    sample_size=sample_size_for_cost,
+                )
+            except Exception:
+                pass
 
     def rerun_extract(self, run_id: str, rules_name: str | None = None) -> ExtractionQAReport:
         """Re-run Stage 3 offline extraction on an existing run directory."""
@@ -459,10 +475,12 @@ class JobManager:
         if not run_ctx.run_dir.exists():
             raise FileNotFoundError(f"Run not found: {run_id}")
         rules_path = resolve_rules_path(rules_name)
+        cost_tracker = RunCostTracker(run_ctx)
         syn = synthesize_site_rules_for_run(
             run_ctx,
             base_rules_path=rules_path,
             force=force,
+            cost_tracker=cost_tracker,
         )
         qa: ExtractionQAReport | None = None
         if syn.status == "synthesized":
@@ -471,6 +489,13 @@ class JobManager:
             qa = ExtractionQAReport.model_validate_json(
                 run_ctx.extraction_qa_path.read_text(encoding="utf-8")
             )
+        try:
+            cost_tracker.write_reports(
+                run_status="completed" if syn.status != "error" else "failed",
+                sample_size=qa.total_pages if qa else None,
+            )
+        except Exception:
+            pass
         return syn, qa
 
     def start_phase2_job(
@@ -524,11 +549,13 @@ class JobManager:
         self._update_job(job_id, status="running", current_stage="analyze")
         self._set_stage(job_id, "analyze", "running")
         self._append_log(job_id, "phase2", f"Starting Phase 2 analysis for {run_ctx.run_id} (search_mode={search_mode})")
+        cost_tracker = RunCostTracker(run_ctx)
         try:
             dataset = run_phase2_analysis(
                 run_ctx,
                 search_mode=search_mode,
                 generate_workbooks=generate_workbooks,
+                cost_tracker=cost_tracker,
                 on_event=lambda msg: self._append_log(job_id, "phase2", msg),
             )
             self._append_log(
@@ -636,6 +663,10 @@ class JobManager:
             overall_progress_pct=5,
             active_agent="scout",
         )
+
+        cost_tracker = RunCostTracker(run_ctx)
+        final_status = "failed"
+        sample_size_for_cost: int | None = None
 
         try:
             profile = load_site_profile()
@@ -828,7 +859,9 @@ class JobManager:
                 always_synthesize=app_cfg.always_synthesize_rules,
                 per_run_rules=True,
                 llm_config=llm_cfg,
+                cost_tracker=cost_tracker,
             )
+            sample_size_for_cost = qa_report.total_pages
             self._set_stage(job_id, "extract", "done", qa_report.model_dump())
             self._update_agent(
                 job_id,
@@ -934,8 +967,11 @@ class JobManager:
                 search_mode=effective_search_mode,
                 generate_workbooks=app_cfg.generate_backend_workbooks,
                 llm_config=llm_cfg,
+                cost_tracker=cost_tracker,
                 on_event=_on_phase2_event,
             )
+            sample_size_for_cost = dataset.meta.sample_size
+            final_status = "completed"
 
             # Ensure preceding agents are marked completed even on condensed mock logs
             for aid in ("auditor", "searcher", "composer"):
@@ -994,3 +1030,11 @@ class JobManager:
             )
             self._append_log(job_id, cur, f"Full pipeline failed: {err_msg}", level="error")
             self._update_job(job_id, status="failed", error=err_msg)
+        finally:
+            try:
+                cost_tracker.write_reports(
+                    run_status=final_status,
+                    sample_size=sample_size_for_cost,
+                )
+            except Exception:
+                pass

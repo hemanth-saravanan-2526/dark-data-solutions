@@ -10,6 +10,7 @@ from typing import Any
 import requests
 
 from darkdata_scraper.config import LLMConfig
+from darkdata_scraper.cost_tracker import RunCostTracker
 
 
 def _strip_json_fences(raw_text: str) -> str:
@@ -27,9 +28,11 @@ class Phase2LLMClient:
         self,
         config: LLMConfig | None = None,
         session: requests.Session | None = None,
+        cost_tracker: RunCostTracker | None = None,
     ) -> None:
         self.config = config or LLMConfig()
         self.session = session or requests.Session()
+        self.cost_tracker = cost_tracker
 
     def complete_json(
         self,
@@ -37,6 +40,8 @@ class Phase2LLMClient:
         user_payload: dict[str, Any] | str,
         *,
         model_override: str | None = None,
+        step_key: str | None = None,
+        operation: str | None = None,
     ) -> dict[str, Any]:
         """Execute a chat completion expecting a valid JSON object response."""
         if not self.config.configured:
@@ -72,6 +77,7 @@ class Phase2LLMClient:
         req_timeout = max(self.config.timeout_seconds, 240.0)
         resp: requests.Response | None = None
         last_exc: Exception | None = None
+        t0 = time.perf_counter()
         for attempt in range(2):
             try:
                 resp = self.session.post(
@@ -108,6 +114,15 @@ class Phase2LLMClient:
             )
 
         data = resp.json()
+        if self.cost_tracker is not None:
+            self.cost_tracker.record_call(
+                step_key=step_key or "impact_report",
+                operation=operation or "phase2_llm_call",
+                model_requested=model_name,
+                model_response=str(data.get("model") or model_name),
+                raw_usage=data.get("usage"),
+                latency_ms=int((time.perf_counter() - t0) * 1000),
+            )
         choices = data.get("choices") or []
         if not choices:
             raise RuntimeError(f"OpenAI response contained no choices ({model_name})")
@@ -121,3 +136,22 @@ class Phase2LLMClient:
         if not isinstance(parsed, dict):
             raise RuntimeError("Model JSON payload must be a JSON object")
         return parsed
+
+
+def call_phase2_json(
+    llm_client: Any,
+    system_prompt: str,
+    user_payload: dict[str, Any] | str,
+    *,
+    step_key: str,
+    operation: str,
+) -> dict[str, Any]:
+    """Call complete_json passing cost-step metadata when supported by Phase2LLMClient."""
+    if isinstance(llm_client, Phase2LLMClient):
+        return llm_client.complete_json(
+            system_prompt,
+            user_payload,
+            step_key=step_key,
+            operation=operation,
+        )
+    return llm_client.complete_json(system_prompt, user_payload)

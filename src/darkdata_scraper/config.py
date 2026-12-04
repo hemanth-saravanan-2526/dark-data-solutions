@@ -411,6 +411,18 @@ class RunContext:
     def backend_log_path(self) -> Path:
         return self.run_dir / "backend.log"
 
+    @property
+    def llm_usage_events_path(self) -> Path:
+        return self.run_dir / "llm_usage_events.jsonl"
+
+    @property
+    def cost_report_json_path(self) -> Path:
+        return self.run_dir / "cost_report.json"
+
+    @property
+    def cost_report_md_path(self) -> Path:
+        return self.run_dir / "cost_report.md"
+
     def find_retailer_logo(self) -> Path | None:
         """Return the cached retailer logo file inside the run workspace if present."""
         for ext in ("png", "svg", "jpg", "jpeg", "webp", "ico"):

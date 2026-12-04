@@ -250,6 +250,7 @@ def extract_run_contents(
     per_run_rules: bool = False,
     site_rules_dir: Path | None = None,
     llm_config: LLMConfig | None = None,
+    cost_tracker: Any = None,
 ) -> ExtractionQAReport:
     """
     Parse every successful HTML snapshot listed in fetch_manifest.jsonl offline
@@ -330,6 +331,7 @@ def extract_run_contents(
                         force=per_run_rules,
                         always_run=always_synthesize,
                         on_event=on_event,
+                        cost_tracker=cost_tracker,
                     )
                     qa_report.llm_synthesis_status = syn.status
                     if syn.status == "synthesized" and candidate_override is not None and candidate_override.exists():

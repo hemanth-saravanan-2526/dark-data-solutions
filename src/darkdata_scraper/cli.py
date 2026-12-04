@@ -16,6 +16,7 @@ from darkdata_scraper.config import (
     RunContext,
     load_site_profile,
 )
+from darkdata_scraper.cost_tracker import RunCostReport, RunCostTracker
 from darkdata_scraper.discovery.link_extractor import discover_pdp_links
 from darkdata_scraper.discovery.page_fetcher import (
     DirectHttpFetcher,
@@ -176,12 +177,15 @@ def extract(
     """Stage 3: Parse locally saved HTML snapshots offline using YAML rules."""
     run_ctx = RunContext(run_id=run_dir.name, runs_root=run_dir.parent)
     llm_cfg = LLMConfig()
+    cost_tracker = RunCostTracker(run_ctx)
     qa = extract_run_contents(
         run_ctx,
         rules_path=rules,
         auto_synthesize=auto_synthesize and llm_cfg.auto_synthesize,
         llm_config=llm_cfg,
+        cost_tracker=cost_tracker,
     )
+    cost_tracker.write_reports(run_status="completed", sample_size=qa.total_pages)
 
     table = Table(title=f"Stage 3 Content Extraction ({run_ctx.run_id})")
     table.add_column("Field", style="cyan")
@@ -201,7 +205,13 @@ def synthesize_rules(
 ) -> None:
     """Layer 2: Use configured OpenAI model once on cached HTML to generate configs/rules/sites/<domain>.yaml."""
     run_ctx = RunContext(run_id=run_dir.name, runs_root=run_dir.parent)
-    res = synthesize_site_rules_for_run(run_ctx, base_rules_path=rules, force=force)
+    cost_tracker = RunCostTracker(run_ctx)
+    res = synthesize_site_rules_for_run(
+        run_ctx,
+        base_rules_path=rules,
+        force=force,
+        cost_tracker=cost_tracker,
+    )
     table = Table(title=f"Layer 2 Rule Synthesis ({res.domain})")
     table.add_column("Property", style="cyan")
     table.add_column("Value", style="bold")
@@ -212,9 +222,15 @@ def synthesize_rules(
     table.add_row("Site Rule File", res.site_rules_path or "-")
     table.add_row("Notes", res.notes or res.error or "-")
     console.print(table)
+    sample_pages: int | None = None
     if res.status == "synthesized":
-        extract_run_contents(run_ctx, rules_path=rules, auto_synthesize=False)
+        qa_re = extract_run_contents(run_ctx, rules_path=rules, auto_synthesize=False)
+        sample_pages = qa_re.total_pages
         console.print("[green]Re-extracted run using newly synthesized site rules.[/green]")
+    cost_tracker.write_reports(
+        run_status="completed" if res.status != "error" else "failed",
+        sample_size=sample_pages,
+    )
 
 
 @app.command()
@@ -275,12 +291,15 @@ def run(
     )
 
     llm_cfg = LLMConfig()
+    cost_tracker = RunCostTracker(run_ctx)
     qa_report = extract_run_contents(
         run_ctx,
         rules_path=rules,
         auto_synthesize=auto_synthesize and llm_cfg.auto_synthesize,
         llm_config=llm_cfg,
+        cost_tracker=cost_tracker,
     )
+    cost_tracker.write_reports(run_status="completed", sample_size=qa_report.total_pages)
 
     summary = RunSummary(
         run_id=run_ctx.run_id,
@@ -314,10 +333,12 @@ def analyze(
 ) -> None:
     """Phase 2: Dynamic schema discovery, audit/enrichment, search simulation & dashboard export."""
     run_ctx = RunContext(run_id=run_dir.name, runs_root=run_dir.parent)
+    cost_tracker = RunCostTracker(run_ctx)
     dataset = run_phase2_analysis(
         run_ctx,
         search_mode=search_mode,
         generate_workbooks=workbooks,
+        cost_tracker=cost_tracker,
         on_event=lambda msg: console.print(f"[cyan][phase2][/cyan] {msg}"),
     )
     m = dataset.summary_metrics
@@ -355,3 +376,96 @@ def serve(
     if open_browser:
         webbrowser.open(url)
     run_server(host=host, port=port, runs_root=runs_dir, fixtures_dir=fixtures_dir)
+
+
+@app.command("cost-report")
+def cost_report(
+    run_dir: Path = typer.Option(..., "--run-dir", help="Run directory containing LLM cost artifacts"),
+    rebuild: bool = typer.Option(
+        False, "--rebuild", help="Recompute cost_report.json and cost_report.md from llm_usage_events.jsonl"
+    ),
+) -> None:
+    """Display the backend-only 6-step + total GPT-5.6 Luna cost report for a run."""
+    run_ctx = RunContext(run_id=run_dir.name, runs_root=run_dir.parent)
+    if not run_ctx.run_dir.exists():
+        console.print(f"[bold red]Run directory not found:[/bold red] {run_ctx.run_dir}")
+        raise typer.Exit(code=1)
+
+    tracker = RunCostTracker(run_ctx)
+    if rebuild or not run_ctx.cost_report_json_path.exists():
+        report = tracker.write_reports(run_status="completed")
+    else:
+        report = RunCostReport.model_validate_json(
+            run_ctx.cost_report_json_path.read_text(encoding="utf-8")
+        )
+
+    table = Table(title=f"LLM Cost Report — {report.run_id} ({report.pricing.model_name})")
+    table.add_column("Step", justify="right", style="cyan", no_wrap=True)
+    table.add_column("Stage", style="bold", no_wrap=True)
+    table.add_column("Calls", justify="right", no_wrap=True)
+    table.add_column("Input", justify="right", no_wrap=True)
+    table.add_column("Cached", justify="right", no_wrap=True)
+    table.add_column("Output", justify="right", no_wrap=True)
+    table.add_column("Cost (USD)", justify="right", style="green", no_wrap=True)
+    table.add_column("Share", justify="right", no_wrap=True)
+
+    for step in report.steps:
+        table.add_row(
+            str(step.step_number),
+            step.step_name,
+            str(step.llm_calls),
+            f"{step.uncached_input_tokens:,}",
+            f"{step.cached_input_tokens:,}",
+            f"{step.completion_tokens:,}",
+            f"${step.total_cost_usd:.6f}",
+            f"{step.share_of_total_cost_pct:.1f}%",
+        )
+
+    t = report.totals
+    table.add_row(
+        "Total",
+        "Full Run",
+        str(t.total_llm_calls),
+        f"{t.uncached_input_tokens:,}",
+        f"{t.cached_input_tokens:,}",
+        f"{t.completion_tokens:,}",
+        f"${t.total_cost_usd:.6f}",
+        "100.0%",
+        style="bold",
+    )
+    console.print(table)
+    console.print(
+        f"[bold green]Total Run LLM Cost:[/bold green] ${t.total_cost_usd:.6f} USD "
+        f"({t.total_llm_calls} calls)"
+    )
+    console.print(
+        f"Saved JSON: [cyan]{run_ctx.cost_report_json_path}[/cyan] · "
+        f"Markdown: [cyan]{run_ctx.cost_report_md_path}[/cyan]"
+    )
+
+
+@app.command("rerender-dashboards")
+def rerender_dashboards(
+    runs_dir: Optional[Path] = typer.Option(None, "--runs-dir", help="Runs directory (defaults to ./runs)"),
+) -> None:
+    """Regenerate standalone dark_data_dashboard.html from dashboard_data.json for all saved runs."""
+    from darkdata_scraper.phase2.dashboard_renderer import render_dashboard_html
+    from darkdata_scraper.phase2.models import DashboardDataset
+
+    root = (runs_dir or (Path.cwd() / "runs")).resolve()
+    if not root.exists():
+        console.print(f"[bold red]Runs directory not found:[/bold red] {root}")
+        raise typer.Exit(code=1)
+
+    count = 0
+    for d in sorted(root.iterdir()):
+        if not d.is_dir():
+            continue
+        data_path = d / "dashboard_data.json"
+        if not data_path.exists():
+            continue
+        dataset = DashboardDataset.model_validate_json(data_path.read_text(encoding="utf-8"))
+        out = render_dashboard_html(dataset, d / "dark_data_dashboard.html")
+        console.print(f"[green]Rendered[/green] {out} ({out.stat().st_size:,} bytes)")
+        count += 1
+    console.print(f"Regenerated {count} standalone dashboard HTML file(s).")

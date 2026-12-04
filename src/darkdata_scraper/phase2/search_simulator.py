@@ -12,7 +12,7 @@ from darkdata_scraper.config import DiscoverySettings, OrchestratorConfig
 from darkdata_scraper.discovery.listing_crawler import _extract_page_items, _extract_total_count
 from darkdata_scraper.discovery.pdp_classifier import PdpClassifier, extract_product_id
 from darkdata_scraper.orchestrator.client import OrchestratorClient
-from darkdata_scraper.phase2.llm_client import Phase2LLMClient
+from darkdata_scraper.phase2.llm_client import Phase2LLMClient, call_phase2_json
 from darkdata_scraper.phase2.models import (
     AuditedProduct,
     CategorySchema,
@@ -373,7 +373,8 @@ def _try_live_search_for_query(
         return None
 
     sim = simulate_single_query(query, products, schema, total_catalog=max(len(products), 50))
-    grade_resp = llm_client.complete_json(
+    grade_resp = call_phase2_json(
+        llm_client,
         "Grade top-10 live e-commerce search results for a query as 'M' (Match), 'N' (Not confirmed), or 'W' (Wrong). Return ONLY JSON: {\"rows\": [{\"rank\": 1, \"product_name\": \"...\", \"verdict\": \"M|N|W\", \"why\": \"...\"}]}",
         {
             "query": query.q,
@@ -381,6 +382,8 @@ def _try_live_search_for_query(
             "excluded_criteria": query.excluded_criteria,
             "candidates": [{"title": c["title"], "url": c["url"]} for c in candidates[:10]],
         },
+        step_key="search_stress_test",
+        operation=f"search_result_grading_{query.id}",
     )
 
     pilot_by_id = {extract_product_id(p.url).lower(): p.n for p in products}
@@ -464,7 +467,8 @@ def generate_and_run_search_audit(
         {"attributes": dict(k), "count": cnt}
         for k, cnt in combo_counts.most_common(6)
     ]
-    raw = llm_client.complete_json(
+    raw = call_phase2_json(
+        llm_client,
         _QUERY_GEN_PROMPT,
         {
             "retailer_name": schema.retailer_name,
@@ -473,6 +477,8 @@ def generate_and_run_search_audit(
             "product_subtypes": subtypes,
             "observed_combinations": observed_combos,
         },
+        step_key="search_stress_test",
+        operation="search_query_generation",
     )
 
     valid_attr_names = {a.name for a in schema.decision_attrs}

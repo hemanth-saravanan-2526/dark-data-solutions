@@ -7,7 +7,7 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 from darkdata_scraper.config import domain_key_from_url
-from darkdata_scraper.phase2.llm_client import Phase2LLMClient
+from darkdata_scraper.phase2.llm_client import Phase2LLMClient, call_phase2_json
 from darkdata_scraper.phase2.models import AttributeSpec, CategorySchema
 
 _CURRENCY_SYMBOLS = {
@@ -114,7 +114,8 @@ def discover_category_schema(
         for i in sample_indices
     ]
 
-    raw = llm_client.complete_json(
+    raw = call_phase2_json(
+        llm_client,
         _SCHEMA_SYSTEM_PROMPT,
         {
             "input_url": input_url,
@@ -125,6 +126,8 @@ def discover_category_schema(
             ],
             "sample_products": sample_compact,
         },
+        step_key="dark_data_detection",
+        operation="schema_discovery",
     )
 
     seen_names: set[str] = set()

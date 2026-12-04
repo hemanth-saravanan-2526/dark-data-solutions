@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import json
 import re
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -22,6 +23,7 @@ from darkdata_scraper.config import (
     domain_key_from_url,
     site_rules_path_for_url,
 )
+from darkdata_scraper.cost_tracker import RunCostTracker
 from darkdata_scraper.extraction.pre_extractors import parse_html_page
 from darkdata_scraper.extraction.rule_engine import (
     apply_site_kv_rules,
@@ -362,8 +364,13 @@ Capture EVERY product attribute present on this site for its category — not on
 class OpenAIRuleSynthesizer:
     """OpenAI Chat Completions client generating site-specific YAML rule overrides."""
 
-    def __init__(self, config: LLMConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: LLMConfig | None = None,
+        cost_tracker: RunCostTracker | None = None,
+    ) -> None:
         self.config = config or LLMConfig()
+        self.cost_tracker = cost_tracker
 
     def synthesize(
         self,
@@ -405,6 +412,7 @@ class OpenAIRuleSynthesizer:
             ],
         }
 
+        t0 = time.perf_counter()
         resp = requests.post(
             endpoint,
             headers=headers,
@@ -427,6 +435,15 @@ class OpenAIRuleSynthesizer:
             )
 
         data = resp.json()
+        if self.cost_tracker is not None:
+            self.cost_tracker.record_call(
+                step_key="deep_page_read",
+                operation="rule_synthesis",
+                model_requested=self.config.model,
+                model_response=str(data.get("model") or self.config.model),
+                raw_usage=data.get("usage"),
+                latency_ms=int((time.perf_counter() - t0) * 1000),
+            )
         choices = data.get("choices") or []
         if not choices:
             raise RuntimeError("OpenAI response contained no choices")
@@ -474,6 +491,7 @@ def synthesize_site_rules_for_run(
     force: bool = False,
     always_run: bool = False,
     on_event: Callable[[str], None] | None = None,
+    cost_tracker: RunCostTracker | None = None,
 ) -> SynthesisResult:
     """
     Synthesize and benchmark a YAML rule override from locally cached HTML snapshots.
@@ -583,7 +601,8 @@ def synthesize_site_rules_for_run(
     pruned = prune_html_for_llm(_read_html_snapshot(worst_path))
     _emit(f"Calling {cfg.model} once for {domain} to synthesize rules for: {', '.join(target_fields)}")
 
-    synthesizer = OpenAIRuleSynthesizer(cfg)
+    tracker = cost_tracker or RunCostTracker(run_ctx)
+    synthesizer = OpenAIRuleSynthesizer(cfg, cost_tracker=tracker)
     raw_override = synthesizer.synthesize(
         domain=domain,
         target_fields=target_fields,
