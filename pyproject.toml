@@ -24,6 +24,9 @@ dev = [
     "pytest>=8.2,<9",
     "responses>=0.25,<1",
 ]
+scroll = [
+    "playwright>=1.48,<2",
+]
 
 [project.scripts]
 darkdata-scraper = "darkdata_scraper.cli:app"

@@ -6,8 +6,11 @@ import math
 import re
 from collections import Counter
 from typing import Any, Callable
+from urllib.parse import quote_plus, urljoin, urlparse
 
-from darkdata_scraper.config import OrchestratorConfig
+from darkdata_scraper.config import DiscoverySettings, OrchestratorConfig
+from darkdata_scraper.discovery.listing_crawler import _extract_page_items, _extract_total_count
+from darkdata_scraper.discovery.pdp_classifier import PdpClassifier, extract_product_id
 from darkdata_scraper.orchestrator.client import OrchestratorClient
 from darkdata_scraper.phase2.llm_client import Phase2LLMClient
 from darkdata_scraper.phase2.models import (
@@ -21,6 +24,7 @@ from darkdata_scraper.phase2.models import (
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+", re.I)
 _STOPWORDS = frozenset({"the", "a", "an", "for", "with", "in", "on", "of", "and", "or", "to", "that", "fits"})
+_GENDER_NOISE_TOKENS = frozenset({"men", "mens", "women", "womens", "unisex", "ladies", "girls", "boys"})
 
 _QUERY_GEN_PROMPT = """You are designing a Shopper Search Discovery benchmark for an e-commerce Dark Data audit.
 Given the CategorySchema (decision_attrs and their canonical allowed_values) and a summary of product subtypes & brands, generate 12 to 14 realistic shopper search queries covering BOTH:
@@ -171,6 +175,63 @@ def _bm25_scores(docs_tokens: list[list[str]], query_tokens: list[str]) -> list[
     return scores
 
 
+def _is_found_by_today_search(
+    product: AuditedProduct,
+    query: SearchQueryResult,
+    schema: CategorySchema,
+) -> bool:
+    """
+    Determine whether a relevant product is genuinely findable by TODAY's lexical + filter index.
+
+    Naive keyword search fails negated queries ('without ...'), ignores dark data buried in
+    descriptions/specs, and relies on non-filter title/brand/colour tokens or active filter values.
+    """
+    if query.excluded_criteria:
+        return False
+
+    if query.required_criteria and all(
+        (product.today.get(attr_name) is not None and product.today[attr_name].st == "filter")
+        for attr_name in query.required_criteria
+    ):
+        return True
+
+    cat_tokens = set(_tokenize(schema.category_name, drop_stopwords=True)) | _GENDER_NOISE_TOKENS
+    cat_stems = {t.rstrip("s") for t in cat_tokens if len(t) > 2}
+    spec_tokens = [
+        t
+        for t in _tokenize(query.q, drop_stopwords=True)
+        if t not in cat_tokens and t.rstrip("s") not in cat_stems
+    ]
+    if not spec_tokens:
+        return False
+
+    today_tokens = set(_tokenize(_today_searchable_text(product, schema), drop_stopwords=True))
+    for qt in spec_tokens:
+        if qt in today_tokens:
+            continue
+        if any(
+            (len(qt) >= 3 and tt.startswith(qt)) or (len(tt) >= 4 and qt.startswith(tt))
+            for tt in today_tokens
+        ):
+            continue
+        return False
+    return True
+
+
+def _summarize_top_rows_reason(rows: list[SearchResultRow]) -> str:
+    """Summarize the dominant failure reason from a graded top-10 result list."""
+    bad_whys = [r.why for r in rows if r.verdict != "M" and r.why]
+    if not bad_whys:
+        return "All top results confirmed"
+    if len(bad_whys) == 1:
+        return bad_whys[0]
+    unconf = sum(1 for r in rows if r.verdict == "N")
+    wrong = sum(1 for r in rows if r.verdict == "W")
+    if wrong >= unconf:
+        return next((r.why for r in rows if r.verdict == "W" and r.why), bad_whys[0])
+    return next((r.why for r in rows if r.verdict == "N" and r.why), bad_whys[0])
+
+
 def simulate_single_query(
     query: SearchQueryResult,
     products: list[AuditedProduct],
@@ -200,10 +261,7 @@ def simulate_single_query(
         if verdict == "M":
             rel_list.append(prod.n)
             after_found_list.append(prod.n)
-
-        # In TODAY's keyword search, an item is only genuinely retrieved if it scored > 0
-        if scores[idx] > 0.0 and rank_pos <= 20:
-            if verdict == "M" or verdict == "W":
+            if _is_found_by_today_search(prod, query, schema):
                 pos_map[str(prod.n)] = rank_pos
 
         if len(top_rows) < 10 and (scores[idx] > 0.0 or len(top_rows) < min(5, len(products))):
@@ -220,17 +278,7 @@ def simulate_single_query(
     matched_count = sum(1 for s in scores if s > 0.0)
     scale = max(1.0, total_catalog / max(1, len(products)))
     est_results = max(matched_count, int(round(matched_count * scale)))
-
-    # Compute main failure reason from non-matching top-10 rows
-    bad_whys = [r.why for r in top_rows if r.verdict != "M"]
-    summary_reason = bad_whys[0] if bad_whys else "All top results confirmed"
-    if len(bad_whys) > 1:
-        unconf = sum(1 for r in top_rows if r.verdict == "N")
-        wrong = sum(1 for r in top_rows if r.verdict == "W")
-        if wrong >= unconf:
-            summary_reason = next((r.why for r in top_rows if r.verdict == "W"), summary_reason)
-        else:
-            summary_reason = next((r.why for r in top_rows if r.verdict == "N"), summary_reason)
+    summary_reason = _summarize_top_rows_reason(top_rows)
 
     return query.model_copy(
         update={
@@ -253,10 +301,9 @@ def _try_live_search_for_query(
     orch_client: OrchestratorClient,
     run_id: str,
 ) -> SearchQueryResult | None:
-    """Attempt live site search via Orchestrator and grade top-10; return None if blocked."""
+    """Attempt live site search via Orchestrator and grade top-10 organic PDPs; return None if blocked."""
     if not schema.search_url_template or "{q}" not in schema.search_url_template:
         return None
-    from urllib.parse import quote_plus
     from bs4 import BeautifulSoup
 
     search_url = schema.search_url_template.replace("{q}", quote_plus(query.q))
@@ -264,55 +311,129 @@ def _try_live_search_for_query(
     if not res.ok or not res.html_content:
         return None
 
-    soup = BeautifulSoup(res.html_content, "lxml")
+    disc_settings = DiscoverySettings()
+    classifier = PdpClassifier(search_url, disc_settings)
+    rejected_dummy: list[Any] = []
+    live_items, soup = _extract_page_items(
+        res.html_content,
+        search_url,
+        1,
+        classifier,
+        disc_settings,
+        rejected_dummy,
+    )
+
     candidates: list[dict[str, str]] = []
     seen_urls: set[str] = set()
-    for a in soup.find_all("a", href=True):
-        if a.find_parent(["nav", "header", "footer"]):
+    for it in live_items:
+        norm_u = it.url.split("#")[0]
+        if norm_u in seen_urls:
             continue
-        txt = re.sub(r"\s+", " ", a.get_text(" ", strip=True)).strip()
-        href = str(a["href"]).strip()
-        if len(txt) < 8 or href.startswith("#") or href in seen_urls:
-            continue
-        seen_urls.add(href)
-        candidates.append({"title": txt[:140], "url": href})
-        if len(candidates) >= 20:
-            break
+        seen_urls.add(norm_u)
+        pid = (it.product_id or extract_product_id(norm_u)).lower()
+        candidates.append(
+            {
+                "title": (it.title or norm_u)[:140],
+                "url": norm_u,
+                "pid": pid,
+            }
+        )
+
+    # Same-host fallback only if PdpClassifier yielded < 3 cards on an unusual URL layout
+    if len(candidates) < 3:
+        search_host = (urlparse(search_url).netloc or "").lower().removeprefix("www.")
+        for a in soup.find_all("a", href=True):
+            if a.find_parent(["nav", "header", "footer"]):
+                continue
+            raw_href = str(a["href"]).strip()
+            if not raw_href or raw_href.startswith(("#", "javascript:", "mailto:", "tel:")):
+                continue
+            abs_u = urljoin(search_url, raw_href).split("#")[0]
+            cand_host = (urlparse(abs_u).netloc or "").lower().removeprefix("www.")
+            if not cand_host or (cand_host != search_host and not cand_host.endswith("." + search_host)):
+                continue
+            low_path = urlparse(abs_u).path.lower()
+            if any(tok in low_path for tok in ("/search", "/cart", "/login", "/account", "/cookie", "/help")):
+                continue
+            txt = re.sub(r"\s+", " ", a.get_text(" ", strip=True)).strip()
+            if len(txt) < 8 or abs_u in seen_urls:
+                continue
+            seen_urls.add(abs_u)
+            candidates.append(
+                {
+                    "title": txt[:140],
+                    "url": abs_u,
+                    "pid": extract_product_id(abs_u).lower(),
+                }
+            )
+            if len(candidates) >= 24:
+                break
+
     if len(candidates) < 3:
         return None
 
-    # Grade top 10 live candidates with LLM and match any pilot URLs
     sim = simulate_single_query(query, products, schema, total_catalog=max(len(products), 50))
     grade_resp = llm_client.complete_json(
         "Grade top-10 live e-commerce search results for a query as 'M' (Match), 'N' (Not confirmed), or 'W' (Wrong). Return ONLY JSON: {\"rows\": [{\"rank\": 1, \"product_name\": \"...\", \"verdict\": \"M|N|W\", \"why\": \"...\"}]}",
-        {"query": query.q, "required_criteria": query.required_criteria, "excluded_criteria": query.excluded_criteria, "candidates": candidates[:10]},
+        {
+            "query": query.q,
+            "required_criteria": query.required_criteria,
+            "excluded_criteria": query.excluded_criteria,
+            "candidates": [{"title": c["title"], "url": c["url"]} for c in candidates[:10]],
+        },
     )
-    rows: list[SearchResultRow] = []
-    pilot_by_slug = {p.url.split("?")[0].rstrip("/").split("/")[-1]: p.n for p in products}
-    pos_map: dict[str, int | None] = {}
-    for rank_idx, cand in enumerate(candidates[:20], start=1):
-        slug = cand["url"].split("?")[0].rstrip("/").split("/")[-1]
-        if slug in pilot_by_slug:
-            pos_map[str(pilot_by_slug[slug])] = rank_idx
 
+    pilot_by_id = {extract_product_id(p.url).lower(): p.n for p in products}
+    pilot_by_slug = {
+        p.url.split("#")[0].split("?")[0].rstrip("/").split("/")[-1].lower(): p.n
+        for p in products
+    }
+
+    live_pos_map: dict[str, int] = {}
+    cand_pilot_by_rank: dict[int, int | None] = {}
+    for rank_idx, cand in enumerate(candidates[:72], start=1):
+        slug = cand["url"].split("#")[0].split("?")[0].rstrip("/").split("/")[-1].lower()
+        p_n = pilot_by_id.get(cand["pid"]) or pilot_by_slug.get(slug)
+        cand_pilot_by_rank[rank_idx] = p_n
+        if p_n is not None and str(p_n) not in live_pos_map:
+            live_pos_map[str(p_n)] = rank_idx
+
+    rows: list[SearchResultRow] = []
     for idx, r in enumerate(grade_resp.get("rows") or [], start=1):
         if not isinstance(r, dict):
             continue
         v = str(r.get("verdict") or "N").strip().upper()
         if v not in {"M", "N", "W"}:
             v = "N"
+        row_rank = int(r.get("rank") or idx)
         rows.append(
             SearchResultRow(
-                rank=int(r.get("rank") or idx),
-                product_name=str(r.get("product_name") or "")[:140],
+                rank=row_rank,
+                product_name=str(r.get("product_name") or (candidates[idx - 1]["title"] if idx - 1 < len(candidates) else ""))[:140],
                 verdict=v,  # type: ignore[arg-type]
                 why=str(r.get("why") or ""),
+                pilot_n=cand_pilot_by_rank.get(row_rank),
             )
         )
     if not rows:
         return None
 
-    return sim.model_copy(update={"rows": rows[:10], "pos": pos_map, "simulated": False})
+    merged_pos: dict[str, int | None] = dict(sim.pos)
+    for k, v in live_pos_map.items():
+        merged_pos[k] = v
+
+    live_total = _extract_total_count(soup, min_count=max(2, len(candidates))) or max(len(candidates), sim.n_results)
+    live_reason = _summarize_top_rows_reason(rows[:10])
+
+    return sim.model_copy(
+        update={
+            "n_results": live_total,
+            "rows": rows[:10],
+            "pos": merged_pos,
+            "reason": live_reason,
+            "simulated": False,
+        }
+    )
 
 
 def generate_and_run_search_audit(
@@ -330,6 +451,19 @@ def generate_and_run_search_audit(
         on_event("Generating category-specific shopper search queries...")
 
     subtypes = sorted({p.subtype for p in audited_products if p.subtype})
+    combo_counts: Counter[tuple[tuple[str, str], ...]] = Counter()
+    for prod in audited_products:
+        pairs = tuple(
+            (a.name, prod.after[a.name].v)
+            for a in schema.decision_attrs
+            if a.name in prod.after and not prod.after[a.name].nba and not prod.after[a.name].nap and prod.after[a.name].v
+        )
+        if len(pairs) >= 2:
+            combo_counts[pairs[:3]] += 1
+    observed_combos = [
+        {"attributes": dict(k), "count": cnt}
+        for k, cnt in combo_counts.most_common(6)
+    ]
     raw = llm_client.complete_json(
         _QUERY_GEN_PROMPT,
         {
@@ -337,6 +471,7 @@ def generate_and_run_search_audit(
             "category_name": schema.category_name,
             "decision_attrs": [a.model_dump() for a in schema.decision_attrs],
             "product_subtypes": subtypes,
+            "observed_combinations": observed_combos,
         },
     )
 

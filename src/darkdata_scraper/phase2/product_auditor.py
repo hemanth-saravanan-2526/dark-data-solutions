@@ -54,7 +54,8 @@ STRICT GROUNDING RULES (NEVER HALLUCINATE):
 2. Never invent a value that is not stated or directly derivable from the scraped PDP text/specs/measurements. When a decision attribute is silent or contradictory (`st == "na"` with no derivable rule), set `nba: true`, `v: "Need brand approval"`, `status: "Need brand approval"`, `conf: null`.
 3. If an attribute's `applicability_note` excludes this product's subtype (e.g. laptop fit on a clutch), set `today[attr].st = "nap"`, `after[attr].nap = true`, `after[attr].nba = false`, `after[attr].v = "Not applicable"`.
 4. If a filter value carries zero information (flagged in zero_info_specs, e.g., same dummy string across >80% of items), mark `today[attr].st = "page"` or `"na"` rather than `"filter"`.
-5. Keep `ev` short, factual, and verbatim from the PDP."""
+5. Keep `ev` short, factual, and verbatim from the PDP.
+6. For EVERY attribute in `filter_attrs` (which already exists as a storefront filter on the category page), whenever the product has a known value (and it is not listed in `zero_info_specs`), you MUST set `today[attr].st = "filter"` rather than `"page"` or `"name"`."""
 
 
 def _detect_zero_info_specs(products: list[dict[str, Any]]) -> list[str]:
@@ -143,6 +144,99 @@ def _default_after(attr_name: str, today_state: TodayAttributeState, is_filter_g
     )
 
 
+def _resolve_filter_value(
+    attr_name: str,
+    today_ev: str,
+    after_v: str,
+    p_raw: dict[str, Any] | None = None,
+    sizes: list[str] | None = None,
+    brand: str | None = None,
+    col: str | None = None,
+    retailer_type: str | None = None,
+    price: Any = None,
+) -> str:
+    """Resolve a concrete storefront filter value from PDP evidence or structured product fields."""
+    if today_ev.strip():
+        return today_ev.strip()
+    low = attr_name.lower()
+    if low == "brand":
+        val = (p_raw.get("brand") if p_raw else None) or brand
+        if val:
+            return str(val).strip()
+    if low in {"colour", "color"}:
+        val = (
+            (p_raw.get("colour") if p_raw else None)
+            or (", ".join(p_raw.get("available_colours") or []) if p_raw and p_raw.get("available_colours") else None)
+            or col
+        )
+        if val:
+            return str(val).strip()
+    if "size" in low:
+        sz_list = (p_raw.get("sizes") if p_raw else None) or sizes or []
+        if sz_list:
+            return ", ".join(str(s) for s in sz_list[:8]).strip()
+    if "product type" in low or low in {"type", "category"}:
+        rt = (p_raw.get("retailer_product_type") if p_raw else None) or retailer_type
+        if rt:
+            return str(rt).strip()
+    if low == "price":
+        pr = (p_raw.get("price") if p_raw else None) if p_raw and p_raw.get("price") is not None else price
+        if pr is not None and str(pr).strip():
+            return str(pr).strip()
+    if after_v and after_v.strip().lower() not in {"need brand approval", "not applicable"}:
+        return after_v.strip()
+    return ""
+
+
+def normalize_filter_attr_pair(
+    attr_name: str,
+    today_state: TodayAttributeState,
+    after_state: AfterAttributeState,
+    *,
+    p_raw: dict[str, Any] | None = None,
+    sizes: list[str] | None = None,
+    brand: str | None = None,
+    col: str | None = None,
+    retailer_type: str | None = None,
+    price: Any = None,
+    zero_info_keys: set[str] | None = None,
+) -> tuple[TodayAttributeState, AfterAttributeState]:
+    """Deterministically promote confirmed storefront filter_attrs with values to st='filter'."""
+    if today_state.st == "nap" or after_state.nap:
+        return today_state, after_state
+    if zero_info_keys and attr_name.lower() in zero_info_keys:
+        return today_state, after_state
+
+    resolved_ev = _resolve_filter_value(
+        attr_name,
+        today_state.ev,
+        after_state.v,
+        p_raw=p_raw,
+        sizes=sizes,
+        brand=brand,
+        col=col,
+        retailer_type=retailer_type,
+        price=price,
+    )
+    if not resolved_ev:
+        return today_state, after_state
+
+    norm_today = TodayAttributeState(st="filter", ev=resolved_ev)
+    if after_state.nba or not after_state.v or after_state.v.lower() == "need brand approval":
+        norm_after = AfterAttributeState(
+            v=resolved_ev,
+            status="Unchanged",
+            src="Shopper filter",
+            ev=resolved_ev,
+            conf=1.0,
+            nba=False,
+            nap=False,
+        )
+    else:
+        norm_after = after_state
+    return norm_today, norm_after
+
+
 def audit_and_enrich_products(
     schema: CategorySchema,
     raw_products: list[dict[str, Any]],
@@ -154,6 +248,7 @@ def audit_and_enrich_products(
 ) -> tuple[list[AuditedProduct], list[BrandApprovalItem], list[str]]:
     """Run deterministic contradiction checks + batched LLM audit & enrichment."""
     zero_info = _detect_zero_info_specs(raw_products)
+    zero_info_keys = {pair.split("=", 1)[0].strip().lower() for pair in zero_info if "=" in pair}
     filter_summary = [
         {"name": f.get("name"), "options": (f.get("options") or [])[:15]}
         for f in listing_filters
@@ -257,6 +352,17 @@ def audit_and_enrich_products(
                 )
             else:
                 after_state = _default_after(aname, today_state, is_filt)
+
+            if is_filt:
+                today_state, after_state = normalize_filter_attr_pair(
+                    aname,
+                    today_state,
+                    after_state,
+                    p_raw=p_raw,
+                    zero_info_keys=zero_info_keys,
+                )
+                today_map[aname] = today_state
+
             after_map[aname] = after_state
 
         issues: list[str] = []

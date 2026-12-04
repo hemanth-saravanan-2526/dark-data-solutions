@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 from bs4 import BeautifulSoup, Tag
 
 from darkdata_scraper.config import DiscoverySettings
-from darkdata_scraper.discovery.page_fetcher import ListingPageFetcher
+from darkdata_scraper.discovery.page_fetcher import ListingPageFetcher, MockFixtureFetcher
 from darkdata_scraper.discovery.pdp_classifier import PdpClassifier, extract_product_id
 from darkdata_scraper.discovery.sampler import compute_target_ranks
 from darkdata_scraper.models import (
@@ -28,6 +28,19 @@ _COUNT_PATTERNS = [
     re.compile(r"\bof\s+([\d,]+)\s+(?:items?|products?|results?|styles?)\b", re.I),
     re.compile(r"\b([\d,]+)\s+(?:items?|products?|styles?|results?)\b", re.I),
 ]
+_EXTENDED_COUNT_PATTERNS = [
+    re.compile(
+        r"\bof\s+([\d][,\.\s\d]{0,12})\s+(?:items?|products?|results?|styles?|articles?|pieces?|offers?|artikel|produkte|produits|artículos|articoli)\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b([\d][,\.\s\d]{0,12})\s+(?:items?|products?|styles?|results?|articles?|pieces?|offers?|artikel|produkte|produits|artículos|articoli)\b",
+        re.I,
+    ),
+]
+_STANDALONE_COUNT_RE = re.compile(r"^\(?\s*([\d][,\.\s\d]{0,10})\s*\)?$")
+_PRICE_OR_PCT_DISQUALIFIER_RE = re.compile(r"[$€£₹%°]")
+_HIDDEN_PAGE_PARAMS = ("page", "p")
 _VISIBLE_PAGE_SIZE_PATTERNS = [
     re.compile(r"\bviewed\s+(\d+)\s+of\s+[\d,]+\b", re.I),
     re.compile(r"\bshowing\s+(?:\d+\s*[-–]\s*)?(\d+)\s+of\s+[\d,]+\b", re.I),
@@ -186,6 +199,17 @@ def extract_listing_filters(soup: BeautifulSoup) -> list[ListingFilterFacet]:
             seen_names.add(name.lower())
             facets.append(ListingFilterFacet(name=name, options=[]))
 
+    # Additive capture for React filterDropdown pill/trigger controls (e.g. About You FilterBar)
+    for chip in soup.select("[data-testid*='filterDropdown' i]"):
+        label_el = chip.find(["button", "label", "span", "summary"]) or chip
+        raw_label = label_el.get_text(" ", strip=True) or chip.get_text(" ", strip=True)
+        name = re.sub(r"^filter\s+by\s+", "", re.sub(r"\s+", " ", raw_label).strip(), flags=re.I)
+        if not name or len(name) > 50 or name.lower() in _IGNORED_FILTER_LABELS:
+            continue
+        if name.lower() not in seen_names:
+            seen_names.add(name.lower())
+            facets.append(ListingFilterFacet(name=name, options=[]))
+
     return facets
 
 
@@ -224,22 +248,53 @@ def _extract_total_pages(soup: BeautifulSoup) -> int | None:
     return None
 
 
-def _extract_total_count(soup: BeautifulSoup) -> int | None:
-    # Check JSON-LD ItemList numberOfItems first.
+def _parse_formatted_int(raw: str) -> int | None:
+    """Parse integer counts formatted with comma, dot, or whitespace thousand separators."""
+    cleaned = re.sub(r"\s+", "", raw or "").strip()
+    if not cleaned:
+        return None
+    if re.fullmatch(r"\d{1,3}(?:,\d{3})+", cleaned):
+        return int(cleaned.replace(",", ""))
+    if re.fullmatch(r"\d{1,3}(?:\.\d{3})+", cleaned):
+        return int(cleaned.replace(".", ""))
+    if re.fullmatch(r"\d{1,7}", cleaned):
+        return int(cleaned)
+    return None
+
+
+def _iter_json_ld_blocks(payload: Any) -> list[dict[str, Any]]:
+    """Flatten JSON-LD objects including @graph containers and mainEntity references."""
+    out: list[dict[str, Any]] = []
+    queue: list[Any] = payload if isinstance(payload, list) else [payload]
+    while queue:
+        node = queue.pop(0)
+        if isinstance(node, list):
+            queue.extend(node)
+        elif isinstance(node, dict):
+            out.append(node)
+            if isinstance(node.get("@graph"), list):
+                queue.extend(node["@graph"])
+            if isinstance(node.get("mainEntity"), (dict, list)):
+                queue.append(node["mainEntity"])
+    return out
+
+
+def _extract_total_count(soup: BeautifulSoup, min_count: int = 1) -> int | None:
+    # 1. Check JSON-LD ItemList numberOfItems (including @graph / CollectionPage).
     for script in soup.find_all("script", type=re.compile(r"ld\+json", re.I)):
         try:
             payload = json.loads(script.string or "")
         except json.JSONDecodeError:
             continue
-        blocks = payload if isinstance(payload, list) else [payload]
-        for block in blocks:
-            if isinstance(block, dict) and block.get("@type") == "ItemList":
+        for block in _iter_json_ld_blocks(payload):
+            if block.get("@type") == "ItemList":
                 num = block.get("numberOfItems")
                 if isinstance(num, int) and num > 0:
                     return num
 
-    # Search visible product count banners.
-    for el in soup.select("[data-testid*='count' i], [class*='count' i], [class*='total' i], h1, p, span"):
+    # 2. Search visible product count banners using existing high-signal patterns first.
+    count_candidates = soup.select("[data-testid*='count' i], [class*='count' i], [class*='total' i], h1, p, span")
+    for el in count_candidates:
         txt = el.get_text(" ", strip=True)
         if len(txt) > 120:
             continue
@@ -249,6 +304,51 @@ def _extract_total_count(soup: BeautifulSoup) -> int | None:
                 val = int(m.group(1).replace(",", ""))
                 if val > 0:
                     return val
+
+    # 3. Fallback: multilingual nouns & European dot/space thousand separators.
+    floor_val = max(min_count, 2)
+    for el in count_candidates:
+        txt = el.get_text(" ", strip=True)
+        if len(txt) > 120:
+            continue
+        for pat in _EXTENDED_COUNT_PATTERNS:
+            m = pat.search(txt)
+            if m:
+                val = _parse_formatted_int(m.group(1))
+                if val is not None and val >= floor_val:
+                    return val
+
+    # 4. Fallback: explicit count badges (e.g. data-testid="numberBadge") & H1-adjacent counters.
+    badge_nodes = soup.select(
+        "[data-testid*='numberBadge' i], [data-testid*='productCount' i], "
+        "[data-testid*='resultCount' i], [data-testid*='totalCount' i], [data-testid*='itemCount' i]"
+    )
+    for node in badge_nodes:
+        txt = re.sub(r"\s+", " ", node.get_text(" ", strip=True)).strip()
+        if _PRICE_OR_PCT_DISQUALIFIER_RE.search(txt):
+            continue
+        m = _STANDALONE_COUNT_RE.match(txt)
+        if m:
+            val = _parse_formatted_int(m.group(1))
+            if val is not None and val >= floor_val:
+                return val
+
+    for h1 in soup.find_all("h1"):
+        heading_adjacent: list[Tag] = list(h1.find_all(["span", "small", "em"]))
+        if h1.parent is not None:
+            heading_adjacent.extend(h1.parent.find_all(["span", "div", "small"], recursive=False))
+        for sib in heading_adjacent:
+            if sib is h1:
+                continue
+            txt = re.sub(r"\s+", " ", sib.get_text(" ", strip=True)).strip()
+            if not txt or len(txt) > 20 or _PRICE_OR_PCT_DISQUALIFIER_RE.search(txt):
+                continue
+            m = _STANDALONE_COUNT_RE.match(txt)
+            if m:
+                val = _parse_formatted_int(m.group(1))
+                if val is not None and val >= floor_val and not (1900 <= val <= 2099 and "," not in txt and "." not in txt):
+                    return val
+
     return None
 
 
@@ -647,6 +747,7 @@ def crawl_and_sample_listing(
     fetcher: ListingPageFetcher,
     settings: DiscoverySettings,
     on_event: Callable[[str], None] | None = None,
+    infinite_scroll_fn: Callable[..., tuple[list[OrganicListingItem], int]] | None = None,
 ) -> CrawlOutput:
     """
     Crawl organic PDP links in listing order, capture Page-1 filters, and apply 25-PDP sampling.
@@ -671,7 +772,7 @@ def crawl_and_sample_listing(
         sponsored_out=sponsored_raw,
     )
     filters = extract_listing_filters(p1_soup)
-    total_detected = _extract_total_count(p1_soup)
+    total_detected = _extract_total_count(p1_soup, min_count=max(2, len(p1_items)))
     _emit(
         f"Page 1 parsed: {len(p1_items)} organic PDPs, {len(filters)} filter facets, "
         f"total catalog={total_detected or 'unknown'}"
@@ -891,6 +992,8 @@ def crawl_and_sample_listing(
     pages_fetched = 1
     consecutive_failures = 0
     max_pages_limit = min(settings.max_pages, total_pages) if total_pages else settings.max_pages
+    start_page_num = 2
+    used_infinite_scroll = False
 
     def _fetch_page_with_retry(page_url: str, page_idx: int):
         retries = max(0, int(settings.page_fetch_retries))
@@ -912,59 +1015,156 @@ def crawl_and_sample_listing(
                     time.sleep(delay)
         return last_resp
 
-    for page_num in range(2, max_pages_limit + 1):
-        if consecutive_failures > 0 and page_param:
-            next_url = _with_page_param(sorted_url, page_param, page_num)
-        else:
-            next_url = _find_next_page_url(current_soup, current_url)
-            if not next_url and page_param:
-                next_url = _with_page_param(sorted_url, page_param, page_num)
-        if not next_url or next_url in visited_page_urls:
-            break
-        visited_page_urls.add(next_url)
-        resp = _fetch_page_with_retry(next_url, page_num)
-        if resp is None or not resp.ok:
-            if resp is not None and resp.status_code in {404, 410}:
-                break
-            consecutive_failures += 1
-            if consecutive_failures >= max(1, settings.max_consecutive_page_failures) or not page_param:
-                _emit(
-                    f"Stopping full-list crawl after {consecutive_failures} consecutive failed page(s) at page {page_num}."
-                )
-                break
-            _emit(
-                f"Skipping listing page {page_num} after retries ({resp.error if resp else 'error'}); "
-                f"advancing to page {page_num + 1}..."
+    # Strictly fallback-only: when Page 1 has no explicit Next link or ?page= param,
+    # probe hidden URL pagination (?page=2 / ?p=2) before falling back to infinite scroll.
+    has_explicit_next = _find_next_page_url(p1_soup, sorted_url) is not None
+    should_probe_hidden_pagination = (
+        not has_explicit_next
+        and page_param is None
+        and bool(p1_items)
+        and (total_detected is None or total_detected > len(p1_items))
+    )
+    if should_probe_hidden_pagination:
+        sorted_path = urlparse(sorted_url).path
+        for candidate_param in _HIDDEN_PAGE_PARAMS:
+            probe_url = _with_page_param(sorted_url, candidate_param, 2)
+            if probe_url in visited_page_urls:
+                continue
+            visited_page_urls.add(probe_url)
+            probe_resp = fetcher.fetch_page(probe_url)
+            if not probe_resp.ok:
+                continue
+            final_parsed = urlparse(probe_resp.final_url)
+            final_qs = parse_qs(final_parsed.query)
+            if final_parsed.path == sorted_path and candidate_param not in final_qs:
+                continue
+            probe_items, probe_soup = _extract_page_items(
+                probe_resp.text,
+                probe_url,
+                2,
+                classifier,
+                settings,
+                rejected,
+                inferred_patterns=inferred_patterns,
+                sponsored_out=sponsored_raw,
             )
-            continue
-        consecutive_failures = 0
-        pages_fetched += 1
-        page_items, current_soup = _extract_page_items(
-            resp.text,
-            next_url,
-            page_num,
-            classifier,
-            settings,
-            rejected,
-            inferred_patterns=inferred_patterns,
-            sponsored_out=sponsored_raw,
-        )
-        if not page_items:
+            if not probe_items:
+                continue
+            overlap_ratio = (
+                len({it.url for it in probe_items} & p1_url_set) / len(probe_items)
+                if p1_url_set
+                else 0.0
+            )
+            if overlap_ratio >= 0.80:
+                continue
+
+            page_param = candidate_param
+            pages_fetched += 1
+            current_url = probe_url
+            current_soup = probe_soup
+            for item in probe_items:
+                pid_low = (item.product_id or extract_product_id(item.url)).lower()
+                if pid_low not in seen_pids:
+                    seen_pids.add(pid_low)
+                raw_items.append(item)
+            start_page_num = 3
+            _emit(f"Detected hidden URL pagination (?{candidate_param}=2 yielded {len(probe_items)} items)")
             break
-        if p1_url_set and (len({it.url for it in page_items} & p1_url_set) / len(page_items)) >= 0.80:
-            break
-        new_pid_added = 0
-        for item in page_items:
-            pid_low = (item.product_id or extract_product_id(item.url)).lower()
-            if pid_low not in seen_pids:
-                seen_pids.add(pid_low)
-                new_pid_added += 1
-            raw_items.append(item)
-        current_url = next_url
-        if page_num % 10 == 0:
-            _emit(f"Full-list crawl page {page_num}: {len(seen_pids)} unique products captured so far...")
-        if new_pid_added == 0:
-            break
+
+        if page_param is None and settings.infinite_scroll_enabled and (
+            infinite_scroll_fn is not None or not isinstance(fetcher, MockFixtureFetcher)
+        ):
+            _emit("No URL pagination found (?page=2 unchanged); trying headless infinite-scroll capture...")
+            scroll_fn = infinite_scroll_fn
+            if scroll_fn is None:
+                from darkdata_scraper.discovery.infinite_scroll import scroll_collect_listing_items
+
+                scroll_fn = scroll_collect_listing_items
+            scrolled_items, scroll_steps = scroll_fn(
+                sorted_url,
+                classifier,
+                settings,
+                inferred_patterns,
+                rejected,
+                sponsored_raw,
+                total_expected=total_detected,
+                on_event=on_event,
+            )
+            if scrolled_items:
+                added_from_scroll = 0
+                for sc_item in scrolled_items:
+                    sc_pid = (sc_item.product_id or extract_product_id(sc_item.url)).lower()
+                    if sc_pid not in seen_pids:
+                        seen_pids.add(sc_pid)
+                        raw_items.append(sc_item)
+                        added_from_scroll += 1
+                if added_from_scroll > 0:
+                    used_infinite_scroll = True
+                    pages_fetched = max(pages_fetched, scroll_steps)
+                    _emit(
+                        f"Infinite-scroll capture complete: {len(seen_pids)} unique products collected across {scroll_steps} scroll step(s)"
+                    )
+
+    if not used_infinite_scroll:
+        for page_num in range(start_page_num, max_pages_limit + 1):
+            if consecutive_failures > 0 and page_param:
+                next_url = _with_page_param(sorted_url, page_param, page_num)
+            else:
+                next_url = _find_next_page_url(current_soup, current_url)
+                if not next_url and page_param:
+                    next_url = _with_page_param(sorted_url, page_param, page_num)
+            if not next_url or next_url in visited_page_urls:
+                break
+            visited_page_urls.add(next_url)
+            resp = _fetch_page_with_retry(next_url, page_num)
+            if resp is None or not resp.ok:
+                if resp is not None and resp.status_code in {404, 410}:
+                    break
+                consecutive_failures += 1
+                if consecutive_failures >= max(1, settings.max_consecutive_page_failures) or not page_param:
+                    _emit(
+                        f"Stopping full-list crawl after {consecutive_failures} consecutive failed page(s) at page {page_num}."
+                    )
+                    break
+                _emit(
+                    f"Skipping listing page {page_num} after retries ({resp.error if resp else 'error'}); "
+                    f"advancing to page {page_num + 1}..."
+                )
+                continue
+            consecutive_failures = 0
+            pages_fetched += 1
+            page_items, current_soup = _extract_page_items(
+                resp.text,
+                next_url,
+                page_num,
+                classifier,
+                settings,
+                rejected,
+                inferred_patterns=inferred_patterns,
+                sponsored_out=sponsored_raw,
+            )
+            if not page_items:
+                break
+            if p1_url_set and (len({it.url for it in page_items} & p1_url_set) / len(page_items)) >= 0.80:
+                break
+            new_pid_added = 0
+            for item in page_items:
+                pid_low = (item.product_id or extract_product_id(item.url)).lower()
+                if pid_low not in seen_pids:
+                    seen_pids.add(pid_low)
+                    new_pid_added += 1
+                raw_items.append(item)
+            current_url = next_url
+            if page_num % 10 == 0:
+                _emit(f"Full-list crawl page {page_num}: {len(seen_pids)} unique products captured so far...")
+            if new_pid_added == 0:
+                break
+
+    strategy_label = (
+        "infinite_scroll"
+        if used_infinite_scroll
+        else ("full_list" if settings.full_list_capture else "full_scan")
+    )
 
     full_catalog, sponsored_catalog, dupes = _dedup_and_number_catalog(raw_items, sponsored_raw)
     n_total = len(full_catalog)
@@ -989,7 +1189,7 @@ def crawl_and_sample_listing(
             listing_price=full_catalog[slot.rank - 1].price,
             listing_review_count=full_catalog[slot.rank - 1].review_count,
             total_catalog_products=n_total,
-            discovery_strategy="full_list" if settings.full_list_capture else "full_scan",
+            discovery_strategy=strategy_label,
         )
         for slot in slots
         if 1 <= slot.rank <= n_total
@@ -1000,7 +1200,7 @@ def crawl_and_sample_listing(
         rejected_urls=rejected,
         total_products_detected=total_detected or n_total,
         pages_fetched=pages_fetched,
-        traversal_mode="full_list" if settings.full_list_capture else "full_scan",
+        traversal_mode=strategy_label,
         raw_items_count=len(raw_items),
         duplicates_removed=dupes,
         full_catalog_items=full_catalog,

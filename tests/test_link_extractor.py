@@ -238,3 +238,153 @@ def test_full_list_retries_transient_page_error_and_continues_catalog(tmp_path: 
     assert attempts_by_page[3] == 3
     assert len(out.full_catalog_items) == 12
     assert {it.listing_page for it in out.full_catalog_items} == {1, 2, 4}
+
+
+def test_extracts_number_badge_multilingual_counts_jsonld_graph_and_filter_dropdowns():
+    from darkdata_scraper.discovery.listing_crawler import _extract_total_count
+
+    about_like_html = """
+    <html><body>
+      <div>
+        <h1>Jackets for women</h1>
+        <span data-testid="numberBadge">2,345</span>
+      </div>
+      <aside data-testid="FilterBar">
+        <div data-testid="filterDropdownPrice">Price</div>
+        <div data-testid="filterDropdownBoolean">Sale</div>
+        <label data-testid="filterDropdownBooleanLabel">Sale</label>
+        <div data-testid="filterDropdownAttribute">Body fit</div>
+        <div data-testid="filterDropdownAttribute">Material</div>
+      </aside>
+    </body></html>
+    """
+    soup1 = BeautifulSoup(about_like_html, "lxml")
+    assert _extract_total_count(soup1, min_count=4) == 2345
+    assert [f.name for f in extract_listing_filters(soup1)] == [
+        "Price",
+        "Sale",
+        "Body fit",
+        "Material",
+    ]
+
+    eu_html = "<html><body><h1>Jacken</h1><span>2.345 Artikel</span></body></html>"
+    assert _extract_total_count(BeautifulSoup(eu_html, "lxml"), min_count=4) == 2345
+
+    graph_html = """
+    <html><head><script type="application/ld+json">
+      {"@context":"https://schema.org","@graph":[{"@type":"WebPage"},{"@type":"ItemList","numberOfItems":512}]}
+    </script></head><body></body></html>
+    """
+    assert _extract_total_count(BeautifulSoup(graph_html, "lxml"), min_count=4) == 512
+
+    price_year_noise = "<html><body><div><h1>Coats</h1><span>2026</span><span>€112.95</span></div></body></html>"
+    assert _extract_total_count(BeautifulSoup(price_year_noise, "lxml"), min_count=4) is None
+
+
+def test_hidden_url_pagination_probe_discovers_page_2_and_continues():
+    from darkdata_scraper.config import DiscoverySettings
+    from darkdata_scraper.discovery.listing_crawler import crawl_and_sample_listing
+    from darkdata_scraper.discovery.page_fetcher import PageResponse
+
+    def _no_link_page_html(pnum: int) -> str:
+        cards = "".join(
+            f'<article data-product-id="{pnum * 100 + i}"><a href="/p/brand/jacket-{pnum}-{i}-{pnum * 100 + i}">'
+            f'<img src="x.jpg"/><h2>Jacket {pnum}-{i}</h2><span>$99.00</span></a></article>'
+            for i in range(1, 5)
+        )
+        return f"<html><body><h1>Jackets</h1><span data-testid='numberBadge'>12</span><main>{cards}</main></body></html>"
+
+    base_url = "https://hidden.example.com/c/women/jackets-100"
+    fetches: list[str] = []
+
+    class _HiddenPageFetcher:
+        def fetch_page(self, url: str, expected_text: str | None = None) -> PageResponse:
+            import re as _re
+            fetches.append(url)
+            m = _re.search(r"[?&]page=(\d+)", url)
+            if not m:
+                return PageResponse(url=url, final_url=url, status_code=200, text=_no_link_page_html(1), ok=True)
+            pnum = int(m.group(1))
+            if pnum in (2, 3):
+                return PageResponse(url=url, final_url=url, status_code=200, text=_no_link_page_html(pnum), ok=True)
+            return PageResponse(url=url, final_url=url, status_code=404, text="", ok=False, error="404")
+
+    settings = DiscoverySettings(full_list_capture=True, infinite_scroll_enabled=True)
+    out = crawl_and_sample_listing(base_url, _no_link_page_html(1), _HiddenPageFetcher(), settings)
+
+    assert out.traversal_mode == "full_list"
+    assert len(out.full_catalog_items) == 12
+    assert fetches.count(f"{base_url}?page=2") == 1
+    assert f"{base_url}?page=3" in fetches
+
+
+def test_pure_infinite_scroll_fallback_when_page_param_redirects():
+    from darkdata_scraper.config import DiscoverySettings
+    from darkdata_scraper.discovery.listing_crawler import OrganicListingItem, crawl_and_sample_listing
+    from darkdata_scraper.discovery.page_fetcher import PageResponse
+
+    def _p1_html() -> str:
+        cards = "".join(
+            f'<article data-product-id="{i}"><a href="/p/brand/coat-{i}-{1000 + i}">'
+            f'<img src="x.jpg"/><h2>Coat {i}</h2><span>$129.00</span></a></article>'
+            for i in range(1, 5)
+        )
+        return (
+            "<html><body>"
+            "<div><h1>Coats for women</h1><span data-testid='numberBadge'>40</span></div>"
+            f"<main>{cards}</main></body></html>"
+        )
+
+    base_url = "https://spa.example.com/c/women/coats-200"
+
+    class _RedirectToPage1Fetcher:
+        def fetch_page(self, url: str, expected_text: str | None = None) -> PageResponse:
+            # Simulates About You behavior: ?page=2 / ?p=2 redirects back to base_url
+            return PageResponse(url=url, final_url=base_url, status_code=200, text=_p1_html(), ok=True)
+
+    def _mock_scroll_fn(
+        sorted_url,
+        classifier,
+        settings,
+        inferred_patterns,
+        rejected_out,
+        sponsored_out,
+        total_expected=None,
+        on_event=None,
+    ):
+        assert total_expected == 40
+        items = [
+            OrganicListingItem(
+                url=f"https://spa.example.com/p/brand/coat-{i}-{1000 + i}",
+                listing_page=2 if i > 4 else 1,
+                position_on_page=i,
+                title=f"Coat {i}",
+                price="$129.00",
+            )
+            for i in range(1, 13)
+        ]
+        return items, 3
+
+    settings = DiscoverySettings(full_list_capture=True, infinite_scroll_enabled=True, sample_size=10)
+    out = crawl_and_sample_listing(
+        base_url,
+        _p1_html(),
+        _RedirectToPage1Fetcher(),
+        settings,
+        infinite_scroll_fn=_mock_scroll_fn,
+    )
+    assert out.traversal_mode == "infinite_scroll"
+    assert out.total_products_detected == 40
+    assert len(out.full_catalog_items) == 12
+    assert out.pages_fetched == 3
+
+    # Also verify graceful fallback to Page 1 when scroll returns empty
+    out_empty = crawl_and_sample_listing(
+        base_url,
+        _p1_html(),
+        _RedirectToPage1Fetcher(),
+        settings,
+        infinite_scroll_fn=lambda *a, **kw: ([], 0),
+    )
+    assert out_empty.traversal_mode == "full_list"
+    assert len(out_empty.full_catalog_items) == 4

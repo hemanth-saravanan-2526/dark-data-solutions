@@ -137,7 +137,7 @@ def compute_summary_metrics(
             pilot_total_pairs += 1
             bucket["total"] += 1
             pos_val = q.pos.get(str(p_n))
-            if pos_val is not None and pos_val <= 20:
+            if pos_val is not None and pos_val <= 72:
                 pilot_found_today += 1
                 bucket["today"] += 1
             if p_n in q.after_found:

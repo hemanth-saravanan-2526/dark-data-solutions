@@ -369,3 +369,16 @@ export function findBeforeHighlights(
 
   return { highlightedKeys, missingAttrs };
 }
+
+export function isShortHeadSegment(seg?: string | null): boolean {
+  const norm = (seg || '').trim().toLowerCase();
+  return norm === 'best seller' || norm === 'best sellers' || norm === 'short head';
+}
+
+export function formatSegmentLabel(seg?: string | null): string {
+  if (isShortHeadSegment(seg)) return 'Short head';
+  const trimmed = (seg || '').trim();
+  if (!trimmed) return 'Other';
+  if (trimmed.toLowerCase() === 'long tail') return 'Long tail';
+  return trimmed;
+}

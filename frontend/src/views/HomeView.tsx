@@ -1,10 +1,8 @@
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import {
-  ArrowDown,
   ArrowDownWideNarrow,
   ArrowRight,
-  CheckCircle2,
   FileSearch,
   Globe,
   Sparkles,
@@ -12,6 +10,7 @@ import {
 } from 'lucide-react';
 import type { DashboardSummaryCard } from '../types';
 import { RetailerLogo } from '../components/RetailerLogo';
+import { HeroDarkDataShowcase } from '../components/HeroDarkDataShowcase';
 
 interface HomeViewProps {
   onAnalyzeUrl: (url: string) => Promise<void>;
@@ -57,7 +56,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               initial={{ opacity: 0, y: 14 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.45 }}
-              className="lg:col-span-7"
+              className="min-w-0 lg:col-span-7"
             >
               <span className="inline-flex items-center gap-2 rounded-[5px] border border-[#e5e5e5] bg-white px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.1em] text-[#d36500] shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
                 <Sparkles className="h-3.5 w-3.5 text-[#ff7a00]" />
@@ -182,89 +181,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
               initial={{ opacity: 0, y: 18 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.55, delay: 0.08 }}
-              className="lg:col-span-5"
+              className="min-w-0 w-full lg:col-span-5 lg:justify-self-end"
             >
-              <div className="rounded-[24px] border border-[#d6dce4] bg-white p-6 shadow-[0_14px_34px_-14px_rgba(15,23,42,0.10)]">
-                <div className="flex items-center justify-between border-b border-[#e5e5e5] pb-4">
-                  <div className="flex items-center gap-2">
-                    <span className="h-2 w-2 rounded-full bg-[#ff7a00]" />
-                    <span className="text-[12px] font-bold uppercase tracking-wider text-black">
-                      What Dark Data Reveals
-                    </span>
-                  </div>
-                  <span className="rounded-[3px] border border-[#d36500]/25 bg-[#fff7f2] px-2.5 py-0.5 text-[11px] font-bold text-[#d36500]">
-                    Before &rarr; After
-                  </span>
-                </div>
-
-                {/* Before Card */}
-                <div className="mt-4 rounded-[14px] border border-[#e5e5e5] bg-[#f8f8f8] p-4">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#4a5b6d]">
-                      Today · Buried in Unstructured Copy
-                    </span>
-                    <span className="rounded-[3px] bg-[#f2f3f5] px-2 py-0.5 text-[10px] font-semibold text-[#4a5b6d]">
-                      Unfilterable
-                    </span>
-                  </div>
-                  <p className="mt-2.5 text-[13px] leading-relaxed text-[#212121]">
-                    &ldquo;Crafted in{' '}
-                    <span className="rounded-[3px] bg-[#fff7f2] px-1 py-0.5 font-semibold text-black underline decoration-[#ff7a00]/70">
-                      waterproof full-grain leather
-                    </span>{' '}
-                    with{' '}
-                    <span className="rounded-[3px] bg-[#fff7f2] px-1 py-0.5 font-semibold text-black underline decoration-[#ff7a00]/70">
-                      Vibram outsole
-                    </span>{' '}
-                    &amp;{' '}
-                    <span className="rounded-[3px] bg-[#fff7f2] px-1 py-0.5 font-semibold text-black underline decoration-[#ff7a00]/70">
-                      wide fit
-                    </span>{' '}
-                    option...&rdquo;
-                  </p>
-                  <p className="mt-2.5 text-[11px] text-[#4a5b6d]">
-                    Invisible to storefront facets &amp; internal search indexing.
-                  </p>
-                </div>
-
-                {/* Extraction Flow Connector */}
-                <div className="my-2.5 flex items-center justify-center gap-2 text-[11px] font-bold uppercase tracking-wider text-[#d36500]">
-                  <span className="h-px flex-1 bg-[#e5e5e5]" />
-                  <span className="inline-flex items-center gap-1 rounded-full border border-[#d36500]/30 bg-[#fff7f2] px-2.5 py-0.5">
-                    <ArrowDown className="h-3 w-3 animate-bounce" />
-                    AI Schema Extraction
-                  </span>
-                  <span className="h-px flex-1 bg-[#e5e5e5]" />
-                </div>
-
-                {/* After Card */}
-                <div className="rounded-[14px] border border-[#d36500] bg-[#fff7f2] p-4 shadow-[0_4px_14px_rgba(255,122,0,0.08)]">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#d36500]">
-                      After Enrichment · Search &amp; Facet Ready
-                    </span>
-                    <CheckCircle2 className="h-4 w-4 text-[#ff7a00]" />
-                  </div>
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {[
-                      'Material: Full-Grain Leather',
-                      'Weatherproof: Waterproof',
-                      'Sole: Vibram Lug',
-                      'Fit: Wide Fit',
-                    ].map((tag, idx) => (
-                      <motion.span
-                        key={tag}
-                        initial={{ opacity: 0, scale: 0.94 }}
-                        animate={{ opacity: 1, scale: 1 }}
-                        transition={{ duration: 0.3, delay: 0.25 + idx * 0.08 }}
-                        className="rounded-[5px] border border-[#d36500]/30 bg-white px-2.5 py-1 text-[11px] font-semibold text-black shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
-                      >
-                        {tag}
-                      </motion.span>
-                    ))}
-                  </div>
-                </div>
-              </div>
+              <HeroDarkDataShowcase />
             </motion.div>
           </div>
         </div>
@@ -286,7 +205,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             {
               icon: ArrowDownWideNarrow,
               title: '25 Products, Fairly Picked',
-              body: 'Best sellers and long-tail products from your category, chosen by a fixed rule. No cherry-picking.',
+              body: 'Short head and long-tail products from your category, chosen by a fixed rule. No cherry-picking.',
             },
             {
               icon: SquareSplitHorizontal,

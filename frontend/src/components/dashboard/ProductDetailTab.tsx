@@ -5,12 +5,14 @@ import {
   cleanProductSizes,
   computeProductQueryDiagnostic,
   findBeforeHighlights,
+  formatSegmentLabel,
   getAfterChipInfo,
   getTodayChipInfo,
   isApplicable,
   isEnriched,
   isInFilter,
   isPendingApproval,
+  isShortHeadSegment,
   parseKvRows,
 } from './dashboardHelpers';
 
@@ -93,7 +95,7 @@ export const ProductDetailTab: React.FC<ProductDetailTabProps> = ({
   const groupedProducts = useMemo(() => {
     const groups = new Map<string, AuditedProduct[]>();
     for (const p of products) {
-      const key = p.seg || 'Other';
+      const key = formatSegmentLabel(p.seg);
       const list = groups.get(key) || [];
       list.push(p);
       groups.set(key, list);
@@ -385,7 +387,7 @@ export const ProductDetailTab: React.FC<ProductDetailTabProps> = ({
             <optgroup key={segLabel} label={segLabel}>
               {items.map((p) => (
                 <option key={p.n} value={p.n}>
-                  {p.name} · {p.brand}
+                  {p.name} · {formatSegmentLabel(p.seg)}
                 </option>
               ))}
             </optgroup>
@@ -412,12 +414,12 @@ export const ProductDetailTab: React.FC<ProductDetailTabProps> = ({
               </span>
               <span
                 className={`inline-block rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                  product.seg === 'Best seller'
+                  isShortHeadSegment(product.seg)
                     ? 'border border-[#d36500]/30 bg-[#fff7f2] text-[#d36500]'
                     : 'bg-[#f2f3f5] text-[#4a5b6d]'
                 }`}
               >
-                {product.seg} &middot; #{product.rank || product.n}
+                {formatSegmentLabel(product.seg)} &middot; #{product.rank || product.n}
               </span>
               {product.price !== null && product.price !== undefined && (
                 <span>

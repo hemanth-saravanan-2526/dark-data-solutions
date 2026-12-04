@@ -81,6 +81,10 @@ class DiscoverySettings(BaseModel):
     collapse_variants: bool = True
     allow_cross_locale: bool = False
     shopify_json_fallback: bool = True
+    infinite_scroll_enabled: bool = True
+    infinite_scroll_max_scrolls: int = 60
+    infinite_scroll_max_items: int = 2500
+    infinite_scroll_wait_ms: int = 1500
     core_product_types: list[str] = Field(default_factory=list)
     max_per_brand: int = 3
     brand_subline_suffixes: list[str] = Field(

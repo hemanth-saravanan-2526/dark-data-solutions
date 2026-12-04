@@ -3,6 +3,7 @@
 # Install runtime + editable CLI entrypoint:
 #   pip install -r requirements.txt
 #   pip install --no-deps -e .
+#   playwright install chromium   # optional: infinite-scroll listing fallback
 
 # Core runtime dependencies
 requests>=2.32,<3
@@ -13,6 +14,9 @@ pyyaml>=6.0,<7
 openpyxl>=3.1,<4
 typer>=0.12,<1
 rich>=13.7,<15
+
+# Infinite-scroll listing fallback
+playwright>=1.48,<2
 
 # Development & testing
 pytest>=8.2,<9

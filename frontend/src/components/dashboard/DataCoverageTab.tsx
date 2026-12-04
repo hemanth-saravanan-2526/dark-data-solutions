@@ -2,12 +2,14 @@ import React, { useMemo, useState } from 'react';
 import type { AttributeSpec, AuditedProduct, DashboardDataset } from '../../types';
 import {
   buildBrandGroups,
+  formatSegmentLabel,
   getAfterChipInfo,
   getTodayChipInfo,
   isApplicable,
   isEnriched,
   isInFilter,
   isPendingApproval,
+  isShortHeadSegment,
   pct,
   summarizeAttributeSources,
 } from './dashboardHelpers';
@@ -17,7 +19,7 @@ interface DataCoverageTabProps {
   onOpenProduct: (productN: number) => void;
 }
 
-type SegmentFilter = 'All' | 'Best seller' | 'Long tail';
+type SegmentFilter = 'All' | 'Short head' | 'Long tail';
 
 export const DataCoverageTab: React.FC<DataCoverageTabProps> = ({
   dataset,
@@ -33,17 +35,18 @@ export const DataCoverageTab: React.FC<DataCoverageTabProps> = ({
   );
 
   const bsCount = useMemo(
-    () => products.filter((p) => p.seg === 'Best seller').length,
+    () => products.filter((p) => isShortHeadSegment(p.seg)).length,
     [products]
   );
   const ltCount = useMemo(
-    () => products.filter((p) => p.seg === 'Long tail').length,
+    () => products.filter((p) => !isShortHeadSegment(p.seg)).length,
     [products]
   );
 
   const filteredProducts = useMemo(() => {
     if (seg === 'All') return products;
-    return products.filter((p) => p.seg === seg);
+    if (seg === 'Short head') return products.filter((p) => isShortHeadSegment(p.seg));
+    return products.filter((p) => !isShortHeadSegment(p.seg));
   }, [products, seg]);
 
   const brandGroups = useMemo(
@@ -278,7 +281,7 @@ export const DataCoverageTab: React.FC<DataCoverageTabProps> = ({
                       </a>
                     </td>
                     <td className="px-2.5 py-2.5 text-[#6b7280]">{p.brand || '—'}</td>
-                    <td className="px-2.5 py-2.5 text-[#6b7280]">{p.seg}</td>
+                    <td className="px-2.5 py-2.5 text-[#6b7280]">{formatSegmentLabel(p.seg)}</td>
                     <td className="px-2.5 py-2.5 text-right font-semibold tabular-nums text-black">
                       {tCnt} &rarr; {aCnt} of {appAttrs.length}
                     </td>
@@ -314,7 +317,7 @@ export const DataCoverageTab: React.FC<DataCoverageTabProps> = ({
             {(
               [
                 ['All', `All ${products.length}`],
-                ['Best seller', `Best sellers · ${bsCount}`],
+                ['Short head', `Short head · ${bsCount}`],
                 ['Long tail', `Long tail · ${ltCount}`],
               ] as Array<[SegmentFilter, string]>
             ).map(([val, label]) => {
@@ -431,10 +434,10 @@ export const DataCoverageTab: React.FC<DataCoverageTabProps> = ({
               .slice(0, 2)
               .map((x) => x.name.toLowerCase());
 
-            const groupBs = grp.products.filter((p) => p.seg === 'Best seller').length;
+            const groupBs = grp.products.filter((p) => isShortHeadSegment(p.seg)).length;
             const segDesc =
               groupBs > 0
-                ? `${groupBs} best seller${groupBs > 1 ? 's' : ''}`
+                ? `${groupBs} short head`
                 : 'long tail';
             const extraBrand =
               grp.distinctBrandCount > 1 ? ` · ${grp.distinctBrandCount} brands` : '';

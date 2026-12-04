@@ -127,7 +127,7 @@ export function buildProgressSteps(job: ScrapeJobState): {
     } else if (verifyingMatch) {
       step1Box = 'Checking each product page opens';
     } else if (curatingMatch || (scout?.progress_pct ?? 0) >= 80) {
-      step1Box = 'Picking best sellers and long-tail products';
+      step1Box = 'Picking short head and long-tail products';
     } else if (dedupMatch) {
       step1Box = 'Removing repeated products';
     } else if (crawlCount !== null && Number.isFinite(crawlCount) && crawlCount > 0) {
@@ -142,7 +142,7 @@ export function buildProgressSteps(job: ScrapeJobState): {
     stepNumber: 1,
     icon: 'sampling',
     title: 'Smart Sampling',
-    description: `Ranking your category and picking ${sampleTarget} products, best sellers to long tail, by a fixed rule`,
+    description: `Ranking your category and picking ${sampleTarget} products, short head to long tail, by a fixed rule`,
     status: step1Status,
     progressPct: step1Status === 'completed' ? 100 : scout?.progress_pct ?? 0,
     boxText: step1Box,
