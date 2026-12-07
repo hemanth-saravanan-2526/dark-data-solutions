@@ -136,7 +136,7 @@ export const App: React.FC = () => {
         nextAfter !== prevAfter
           ? `Coverage lifted from ${prevAfter}% to ${nextAfter}%.`
           : `Catalog enriched and metrics recalculated.`;
-      setToastMessage(`Brand approval saved. ${liftMsg}`);
+      setToastMessage(`Review saved. ${liftMsg}`);
       window.setTimeout(() => setToastMessage(null), 5000);
     } finally {
       setSavingApprovals(false);

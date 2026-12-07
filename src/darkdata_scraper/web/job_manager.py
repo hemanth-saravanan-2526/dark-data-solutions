@@ -551,11 +551,21 @@ class JobManager:
         self._append_log(job_id, "phase2", f"Starting Phase 2 analysis for {run_ctx.run_id} (search_mode={search_mode})")
         cost_tracker = RunCostTracker(run_ctx)
         try:
+            comp_fetcher = (
+                OrchestratorListingFetcher(
+                    OrchestratorClient(OrchestratorConfig()),
+                    run_id=f"{run_ctx.run_id}-comp",
+                )
+                if search_mode != "simulated"
+                else None
+            )
             dataset = run_phase2_analysis(
                 run_ctx,
                 search_mode=search_mode,
                 generate_workbooks=generate_workbooks,
                 cost_tracker=cost_tracker,
+                competitor_fetcher=comp_fetcher,
+                enable_competitor_check=(search_mode != "simulated"),
                 on_event=lambda msg: self._append_log(job_id, "phase2", msg),
             )
             self._append_log(
@@ -962,12 +972,22 @@ class JobManager:
                 if job.mode == "mock"
                 else app_cfg.search_audit_mode
             )
+            comp_fetcher = (
+                OrchestratorListingFetcher(
+                    OrchestratorClient(orch_cfg),
+                    run_id=f"{run_ctx.run_id}-comp",
+                )
+                if job.mode != "mock"
+                else None
+            )
             dataset = run_phase2_analysis(
                 run_ctx,
                 search_mode=effective_search_mode,
                 generate_workbooks=app_cfg.generate_backend_workbooks,
                 llm_config=llm_cfg,
                 cost_tracker=cost_tracker,
+                competitor_fetcher=comp_fetcher,
+                enable_competitor_check=(job.mode != "mock"),
                 on_event=_on_phase2_event,
             )
             sample_size_for_cost = dataset.meta.sample_size

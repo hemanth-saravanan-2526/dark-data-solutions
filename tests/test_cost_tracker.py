@@ -1,4 +1,4 @@
-"""Unit and integration tests for backend-only GPT-5.6 Luna cost tracking & reporting."""
+"""Unit and integration tests for backend-only GPT-6 Luna cost tracking & reporting."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from darkdata_scraper.cost_tracker import (
     RunCostTracker,
     calculate_call_cost,
     extract_token_usage,
+    pricing_for_model,
 )
 from darkdata_scraper.extraction.content_extractor import extract_run_contents
 from darkdata_scraper.phase2.pipeline import run_phase2_analysis
@@ -26,12 +27,31 @@ FIXTURES = Path(__file__).parent / "fixtures"
 RULES_DIR = PACKAGE_ROOT / "configs" / "rules"
 
 
-def test_gpt56_luna_pricing_math_standard_cached_write_reasoning_and_long_context():
+def test_gpt6_luna_pricing_math_standard_cached_write_reasoning_long_context_and_web_search():
     pricing = ModelPricing()
-    assert pricing.model_name == "gpt-5.6-luna"
-    assert pricing.cache_write_per_1m_usd == 0.25
+    assert pricing.model_name == "gpt-6-luna"
+    assert pricing.cache_write_per_1m_usd == 0.125
 
-    # 1. Standard request: 1M uncached input + 1M cached input + 1M cache write + 1M output (with 400K reasoning included)
+    # Backward-compatible GPT-5.6 Luna + GPT-6.1 Terra + GPT-6.2 Sol lookups
+    legacy_pricing = pricing_for_model("gpt-5.6-luna")
+    assert legacy_pricing.model_name == "gpt-5.6-luna"
+    assert legacy_pricing.input_per_1m_usd == 0.20
+    assert legacy_pricing.output_per_1m_usd == 1.20
+
+    terra_pricing = pricing_for_model("gpt-6.1-terra")
+    assert terra_pricing.model_name == "gpt-6.1-terra"
+    assert terra_pricing.input_per_1m_usd == 1.00
+    assert terra_pricing.output_per_1m_usd == 5.00
+
+    sol_pricing = pricing_for_model("gpt-6.2-sol")
+    assert sol_pricing.model_name == "gpt-6.2-sol"
+    assert sol_pricing.input_per_1m_usd == 2.00
+    assert sol_pricing.cached_input_per_1m_usd == 0.10
+    assert sol_pricing.cache_write_per_1m_usd == 2.50
+    assert sol_pricing.output_per_1m_usd == 10.00
+
+    # 1. Long-context request (>272K -> 2x input, 1.5x output):
+    #    1M uncached ($0.20) + 1M cached ($0.02) + 1M cache write ($0.25) + 1M output ($0.75) = $1.22
     usage_std = extract_token_usage(
         {
             "prompt_tokens": 3_000_000,
@@ -51,18 +71,18 @@ def test_gpt56_luna_pricing_math_standard_cached_write_reasoning_and_long_contex
     assert usage_std.reasoning_tokens == 400_000
     assert usage_std.usage_missing is False
 
-    # Use explicit 272_000 boundary check vs >272_000 trigger separately; above has 3M prompt (>272K) -> 2x input, 1.5x output
     cost_over = calculate_call_cost(usage_std, pricing)
     assert cost_over.long_context_tier is True
-    assert cost_over.input_cost_usd == 0.40
-    assert cost_over.cached_input_cost_usd == 0.04
-    assert cost_over.cache_write_cost_usd == 0.50
-    assert cost_over.output_cost_usd == 1.80
-    assert math.isclose(cost_over.total_cost_usd, 2.74, rel_tol=1e-9)
+    assert cost_over.input_cost_usd == 0.20
+    assert cost_over.cached_input_cost_usd == 0.02
+    assert cost_over.cache_write_cost_usd == 0.25
+    assert cost_over.output_cost_usd == 0.75
+    assert math.isclose(cost_over.total_cost_usd, 1.22, rel_tol=1e-9)
 
-    # 2. Exact standard-tier math (<272,000 prompt tokens):
-    #    100K total input = 50K uncached ($0.01) + 30K cached ($0.0006) + 20K cache write ($0.005)
-    #    10K completion (incl. 6K reasoning, NOT double-billed) = $0.012
+    # 2. Exact standard-tier math (<272,000 prompt tokens) + web_search tool fee ($0.01/call):
+    #    100K total input = 50K uncached ($0.005) + 30K cached ($0.0003) + 20K cache write ($0.0025)
+    #    10K completion (incl. 6K reasoning, NOT double-billed) = $0.005
+    #    2 web_search calls = $0.02
     usage_norm = extract_token_usage(
         {
             "prompt_tokens": 100_000,
@@ -74,13 +94,14 @@ def test_gpt56_luna_pricing_math_standard_cached_write_reasoning_and_long_contex
             "completion_tokens_details": {"reasoning_tokens": 6_000},
         }
     )
-    cost_norm = calculate_call_cost(usage_norm, pricing)
+    cost_norm = calculate_call_cost(usage_norm, pricing, web_search_calls=2)
     assert cost_norm.long_context_tier is False
-    assert math.isclose(cost_norm.input_cost_usd, 0.01, rel_tol=1e-9)
-    assert math.isclose(cost_norm.cached_input_cost_usd, 0.0006, rel_tol=1e-9)
-    assert math.isclose(cost_norm.cache_write_cost_usd, 0.005, rel_tol=1e-9)
-    assert math.isclose(cost_norm.output_cost_usd, 0.012, rel_tol=1e-9)
-    assert math.isclose(cost_norm.total_cost_usd, 0.0276, rel_tol=1e-9)
+    assert math.isclose(cost_norm.input_cost_usd, 0.005, rel_tol=1e-9)
+    assert math.isclose(cost_norm.cached_input_cost_usd, 0.0003, rel_tol=1e-9)
+    assert math.isclose(cost_norm.cache_write_cost_usd, 0.0025, rel_tol=1e-9)
+    assert math.isclose(cost_norm.output_cost_usd, 0.005, rel_tol=1e-9)
+    assert math.isclose(cost_norm.tool_cost_usd, 0.02, rel_tol=1e-9)
+    assert math.isclose(cost_norm.total_cost_usd, 0.0328, rel_tol=1e-9)
 
     # 3. Boundary check: 272,000 exact -> standard 1x rates; 272,001 -> long-context 2x in / 1.5x out
     u_exact = extract_token_usage({"prompt_tokens": 272_000, "completion_tokens": 1_000})
@@ -88,11 +109,11 @@ def test_gpt56_luna_pricing_math_standard_cached_write_reasoning_and_long_contex
     c_exact = calculate_call_cost(u_exact, pricing)
     c_above = calculate_call_cost(u_above, pricing)
     assert c_exact.long_context_tier is False
-    assert c_exact.effective_input_per_1m_usd == 0.20
-    assert c_exact.effective_output_per_1m_usd == 1.20
+    assert c_exact.effective_input_per_1m_usd == 0.10
+    assert c_exact.effective_output_per_1m_usd == 0.50
     assert c_above.long_context_tier is True
-    assert c_above.effective_input_per_1m_usd == 0.40
-    assert c_above.effective_output_per_1m_usd == 1.80
+    assert c_above.effective_input_per_1m_usd == 0.20
+    assert c_above.effective_output_per_1m_usd == 0.75
 
     # 4. Responses API shape & missing usage fallback
     u_resp_api = extract_token_usage(
@@ -119,7 +140,7 @@ def test_end_to_end_six_step_cost_report_and_strict_backend_only_isolation(
     monkeypatch,
 ):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-cost-test")
-    monkeypatch.setenv("OPENAI_MODEL", "gpt-5.6-luna")
+    monkeypatch.setenv("OPENAI_MODEL", "gpt-6-luna")
 
     runs_root = tmp_path / "runs"
     run_id = "cost-e2e-01"
@@ -255,7 +276,7 @@ def test_end_to_end_six_step_cost_report_and_strict_backend_only_isolation(
             responses.POST,
             "https://api.openai.com/v1/chat/completions",
             json={
-                "model": "gpt-5.6-luna",
+                "model": "gpt-6-luna",
                 "choices": [{"message": {"content": json.dumps(payload)}}],
                 "usage": usage,
             },
@@ -263,7 +284,7 @@ def test_end_to_end_six_step_cost_report_and_strict_backend_only_isolation(
         )
 
     tracker = RunCostTracker(ctx)
-    cfg = LLMConfig(api_key="sk-cost-test", model="gpt-5.6-luna")
+    cfg = LLMConfig(api_key="sk-cost-test", model="gpt-6-luna")
     extract_run_contents(
         ctx,
         rules_path=RULES_DIR / "default_pdp_rules.yaml",
@@ -298,16 +319,16 @@ def test_end_to_end_six_step_cost_report_and_strict_backend_only_isolation(
         "Search Stress Test",
         "Impact Report",
     ]
-    expected_step_costs = [0.0, 0.0044, 0.0022, 0.0101, 0.002, 0.001]
+    expected_step_costs = [0.0, 0.002, 0.001, 0.00455, 0.0009, 0.00045]
     for step, exp in zip(report.steps, expected_step_costs):
         assert math.isclose(step.total_cost_usd, exp, rel_tol=1e-7), (step.step_name, step.total_cost_usd)
 
     assert report.totals.total_llm_calls == 5
-    assert math.isclose(report.totals.total_cost_usd, 0.0197, rel_tol=1e-7)
+    assert math.isclose(report.totals.total_cost_usd, 0.0089, rel_tol=1e-7)
     assert math.isclose(sum(s.total_cost_usd for s in report.steps), report.totals.total_cost_usd, rel_tol=1e-7)
 
     md_text = ctx.cost_report_md_path.read_text(encoding="utf-8")
-    assert "$0.019700" in md_text
+    assert "$0.008900" in md_text
     for s_name in ("Smart Sampling", "Deep Page Read", "Dark Data Detection", "Enrichment", "Search Stress Test", "Impact Report"):
         assert s_name in md_text
 
@@ -316,7 +337,7 @@ def test_end_to_end_six_step_cost_report_and_strict_backend_only_isolation(
     cli_res = cli_runner.invoke(cli_app, ["cost-report", "--run-dir", str(ctx.run_dir)])
     assert cli_res.exit_code == 0, cli_res.output
     assert "Full Run" in cli_res.output
-    assert "0.019700" in cli_res.output
+    assert "0.008900" in cli_res.output
 
     # STRICT BACKEND-ONLY PRIVACY CHECKS:
     # Cost files must NOT appear in WebApp APIs or downloads, nor in frontend dashboard payloads.
@@ -341,3 +362,35 @@ def test_end_to_end_six_step_cost_report_and_strict_backend_only_isolation(
     dash_html = ctx.dashboard_html_path.read_text(encoding="utf-8").lower()
     assert "cost_report" not in dash_html
     assert "total_cost_usd" not in dash_html
+
+
+def test_hybrid_sol_and_luna_mixed_run_cost_aggregation(tmp_path: Path):
+    """Hybrid runs price brain calls at gpt-6.2-sol rates and bulk calls at gpt-6-luna rates."""
+    ctx = RunContext(run_id="cost-hybrid-01", runs_root=tmp_path / "runs")
+    ctx.ensure_dirs()
+    tracker = RunCostTracker(ctx)
+
+    # Step 2 brain (gpt-6.2-sol): 10K input ($0.02) + 1K output ($0.01) = $0.03
+    tracker.record_call(
+        step_key="deep_page_read",
+        operation="rule_synthesis",
+        model_requested="gpt-6.2-sol",
+        raw_usage={"prompt_tokens": 10_000, "completion_tokens": 1_000},
+    )
+    # Step 4 bulk (gpt-6-luna): 100K input ($0.01) + 10K output ($0.005) = $0.015
+    tracker.record_call(
+        step_key="enrichment",
+        operation="product_audit_enrich_batch_1",
+        model_requested="gpt-6-luna",
+        raw_usage={"prompt_tokens": 100_000, "completion_tokens": 10_000},
+    )
+
+    report = tracker.write_reports(run_status="completed", sample_size=4)
+    assert report.models_used == ["gpt-6.2-sol", "gpt-6-luna"]
+    assert math.isclose(report.steps[1].total_cost_usd, 0.03, rel_tol=1e-9)
+    assert math.isclose(report.steps[3].total_cost_usd, 0.015, rel_tol=1e-9)
+    assert math.isclose(report.totals.total_cost_usd, 0.045, rel_tol=1e-9)
+    md = ctx.cost_report_md_path.read_text(encoding="utf-8")
+    assert "`gpt-6.2-sol + gpt-6-luna`" in md
+    assert "| 2 | `rule_synthesis` | `gpt-6.2-sol` |" in md
+    assert "| 4 | `product_audit_enrich_batch_1` | `gpt-6-luna` |" in md

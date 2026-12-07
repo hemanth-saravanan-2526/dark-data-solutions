@@ -82,7 +82,7 @@ export function getAfterChipInfo(state: AfterAttributeState | undefined): {
     return { kind: 'nap', label: 'Not applicable', inReview: false };
   }
   if (state.nba) {
-    return { kind: 'pending', label: 'Need brand approval', inReview: false };
+    return { kind: 'pending', label: 'Needs review', inReview: false };
   }
   return {
     kind: 'value',
@@ -102,7 +102,7 @@ export function summarizeAttributeSources(
     if (!a) continue;
     let label = 'rule';
     if (a.nba) {
-      label = 'need brand approval';
+      label = 'need review';
     } else if (a.src) {
       label = a.src
         .split(' · ')[0]

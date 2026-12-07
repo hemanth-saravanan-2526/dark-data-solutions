@@ -113,7 +113,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   Unlock the product intelligence already sitting on your site.
                 </p>
                 <p className="mt-1.5 text-[14.5px] leading-[1.65] text-[#4a5b6d] sm:text-[15.5px]">
-                  <strong className="font-semibold text-black">Dark Data Solutions</strong> audits
+                  <strong className="font-semibold text-black">Dark Data Solution</strong> audits
                   live e-commerce category catalogs to uncover valuable attributes buried in
                   descriptions, pinpoint why shoppers hit irrelevant search results, and produce a
                   structured, brand-verified readiness report in minutes.
@@ -162,7 +162,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   {[
                     'Category-Agnostic AI',
                     'Live Site Search Audit',
-                    'Real-Time Brand Approval',
+                    'Real-Time Review',
                   ].map((chip) => (
                     <span
                       key={chip}
@@ -331,7 +331,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     </div>
                     <div>
                       <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#4a5b6d]">
-                        Brand Queue
+                        Review Queue
                       </span>
                       <span
                         className={`font-bold ${

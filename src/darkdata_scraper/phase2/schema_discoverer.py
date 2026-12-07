@@ -7,8 +7,25 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 from darkdata_scraper.config import domain_key_from_url
-from darkdata_scraper.phase2.llm_client import Phase2LLMClient, call_phase2_json
+from darkdata_scraper.phase2.llm_client import Phase2LLMClient, call_phase2_json, resolve_brain_model
 from darkdata_scraper.phase2.models import AttributeSpec, CategorySchema
+
+_NON_ATTRIBUTE_FILTER_NAMES = frozenset(
+    {
+        "price",
+        "price range",
+        "discount",
+        "sale",
+        "rating",
+        "ratings",
+        "review",
+        "reviews",
+        "sort",
+        "sort by",
+        "availability",
+        "stock",
+    }
+)
 
 _CURRENCY_SYMBOLS = {
     "USD": "$",
@@ -67,10 +84,39 @@ Return ONLY a valid JSON object matching this exact schema:
 }
 
 Rules:
-- Include 3 to 5 `filter_attrs` corresponding to real baseline filters/fields present in the category (such as Brand, Colour, Size, Fit, Vision/Material).
+- Include 3 to 5 `filter_attrs` corresponding to real baseline product-attribute filters present in the category (such as Brand, Colour, Size, Material, Product type) — strictly grounded in `listing_filters` or well-populated PDP fields. NEVER include transactional/sort/review facets (`Price`, `Discount`, `Sale`, `Rating`, `Reviews`, `Sort`) in `filter_attrs` or `decision_attrs`.
 - Include 3 to 5 high-impact `decision_attrs` tailored specifically to THIS category and its scraped attributes/dark data.
 - Never repeat the same attribute name in both `filter_attrs` and `decision_attrs`.
 - Every `decision_attr` MUST define 2 to 8 clear canonical `allowed_values` (never include 'Need brand approval' or 'Not applicable' in allowed_values)."""
+
+
+def _field_populated_ratio(products: list[dict[str, Any]], attr_name: str) -> float | None:
+    """Estimate fraction of scraped products with data for common baseline filter_attrs (when unscraped)."""
+    if not products:
+        return None
+    low = attr_name.strip().lower()
+    total = len(products)
+    if low == "brand":
+        return sum(1 for p in products if p.get("brand")) / total
+    if low in {"colour", "color"}:
+        return sum(1 for p in products if p.get("colour") or p.get("available_colours")) / total
+    if "size" in low:
+        return sum(1 for p in products if p.get("sizes")) / total
+    if "material" in low or "composition" in low or "fabric" in low:
+        return sum(
+            1
+            for p in products
+            if (p.get("extracted_fields") or {}).get("material_composition") or p.get("composition")
+        ) / total
+    if "product type" in low or low in {"type", "category", "style"}:
+        return sum(1 for p in products if p.get("retailer_product_type")) / total
+    if low == "fit":
+        return sum(
+            1
+            for p in products
+            if p.get("fit_and_sizing_notes") or (p.get("extracted_fields") or {}).get("fit_info")
+        ) / total
+    return None
 
 
 def discover_category_schema(
@@ -128,16 +174,22 @@ def discover_category_schema(
         },
         step_key="dark_data_detection",
         operation="schema_discovery",
+        model_override=resolve_brain_model(llm_client),
     )
 
     seen_names: set[str] = set()
     filter_specs: list[AttributeSpec] = []
+    has_scraped_filters = bool(listing_filters)
     for item in raw.get("filter_attrs") or []:
         if not isinstance(item, dict):
             continue
         name = str(item.get("name") or "").strip()
-        if not name or name.lower() in seen_names:
+        if not name or name.lower() in seen_names or name.lower() in _NON_ATTRIBUTE_FILTER_NAMES:
             continue
+        if not has_scraped_filters:
+            pop_ratio = _field_populated_ratio(products, name)
+            if pop_ratio is not None and pop_ratio < 0.15:
+                continue
         seen_names.add(name.lower())
         filter_specs.append(
             AttributeSpec(
@@ -162,7 +214,7 @@ def discover_category_schema(
         if not isinstance(item, dict):
             continue
         name = str(item.get("name") or "").strip()
-        if not name or name.lower() in seen_names:
+        if not name or name.lower() in seen_names or name.lower() in _NON_ATTRIBUTE_FILTER_NAMES:
             continue
         seen_names.add(name.lower())
         vals = [

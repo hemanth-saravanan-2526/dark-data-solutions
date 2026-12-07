@@ -12,7 +12,7 @@ from darkdata_scraper.config import DiscoverySettings, OrchestratorConfig
 from darkdata_scraper.discovery.listing_crawler import _extract_page_items, _extract_total_count
 from darkdata_scraper.discovery.pdp_classifier import PdpClassifier, extract_product_id
 from darkdata_scraper.orchestrator.client import OrchestratorClient
-from darkdata_scraper.phase2.llm_client import Phase2LLMClient, call_phase2_json
+from darkdata_scraper.phase2.llm_client import Phase2LLMClient, call_phase2_json, resolve_brain_model
 from darkdata_scraper.phase2.models import (
     AuditedProduct,
     CategorySchema,
@@ -27,7 +27,7 @@ _STOPWORDS = frozenset({"the", "a", "an", "for", "with", "in", "on", "of", "and"
 _GENDER_NOISE_TOKENS = frozenset({"men", "mens", "women", "womens", "unisex", "ladies", "girls", "boys"})
 
 _QUERY_GEN_PROMPT = """You are designing a Shopper Search Discovery benchmark for an e-commerce Dark Data audit.
-Given the CategorySchema (decision_attrs and their canonical allowed_values) and a summary of product subtypes & brands, generate 12 to 14 realistic shopper search queries covering BOTH:
+Given the CategorySchema (decision_attrs and their canonical allowed_values), `attribute_value_counts`, `observed_combinations`, and `product_subtypes`, generate 12 to 14 realistic shopper search queries covering BOTH:
 - Short keywords (1–3 words targeting a single decision attribute or product need, e.g. "warm winter jacket", "small tote bag", "summer suit")
 - Detailed queries (4–8 words combining 2+ attributes or negative constraints, e.g. "waterproof hooded jacket for minus 10", "jacket without hood", "tote bag that fits 13 inch laptop")
 
@@ -53,7 +53,8 @@ Return ONLY a valid JSON object:
 Rules:
 - Every attribute key in `required_criteria` and `excluded_criteria` MUST match a `name` in `decision_attrs`!
 - Every value in `required_criteria` and `excluded_criteria` MUST come from that attribute's `allowed_values`!
-- Include at least 1 Short query per decision_attr, at least 3 Detailed Combination queries, and at least 1 negative-constraint query using `excluded_criteria` (if applicable to this category)."""
+- Include at least 1 Short query per decision_attr (choosing values well-represented in `attribute_value_counts` whenever non-empty).
+- Every Detailed Combination query MUST combine attribute values that actually co-occur in `observed_combinations` / `attribute_value_counts` (so the query matches >= 1 product in the audited sample rather than returning empty intersections), plus at least 1 negative-constraint query using `excluded_criteria` if applicable."""
 
 
 def _tokenize(text: str, *, drop_stopwords: bool = True) -> list[str]:
@@ -454,18 +455,25 @@ def generate_and_run_search_audit(
         on_event("Generating category-specific shopper search queries...")
 
     subtypes = sorted({p.subtype for p in audited_products if p.subtype})
+    attr_value_counts: dict[str, dict[str, int]] = {
+        a.name: {} for a in schema.decision_attrs
+    }
     combo_counts: Counter[tuple[tuple[str, str], ...]] = Counter()
     for prod in audited_products:
-        pairs = tuple(
-            (a.name, prod.after[a.name].v)
-            for a in schema.decision_attrs
-            if a.name in prod.after and not prod.after[a.name].nba and not prod.after[a.name].nap and prod.after[a.name].v
-        )
+        pairs: list[tuple[str, str]] = []
+        for a in schema.decision_attrs:
+            st = prod.after.get(a.name)
+            if st and not st.nba and not st.nap and st.v and st.v not in {"Need brand approval", "Not applicable"}:
+                parts = [v.strip() for v in st.v.split(",") if v.strip()] if a.multi_value else [st.v.strip()]
+                for part in parts:
+                    attr_value_counts[a.name][part] = attr_value_counts[a.name].get(part, 0) + 1
+                if parts:
+                    pairs.append((a.name, parts[0]))
         if len(pairs) >= 2:
-            combo_counts[pairs[:3]] += 1
+            combo_counts[tuple(pairs[:3])] += 1
     observed_combos = [
         {"attributes": dict(k), "count": cnt}
-        for k, cnt in combo_counts.most_common(6)
+        for k, cnt in combo_counts.most_common(12)
     ]
     raw = call_phase2_json(
         llm_client,
@@ -475,10 +483,12 @@ def generate_and_run_search_audit(
             "category_name": schema.category_name,
             "decision_attrs": [a.model_dump() for a in schema.decision_attrs],
             "product_subtypes": subtypes,
+            "attribute_value_counts": attr_value_counts,
             "observed_combinations": observed_combos,
         },
         step_key="search_stress_test",
         operation="search_query_generation",
+        model_override=resolve_brain_model(llm_client),
     )
 
     valid_attr_names = {a.name for a in schema.decision_attrs}

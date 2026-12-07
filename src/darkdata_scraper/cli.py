@@ -385,7 +385,7 @@ def cost_report(
         False, "--rebuild", help="Recompute cost_report.json and cost_report.md from llm_usage_events.jsonl"
     ),
 ) -> None:
-    """Display the backend-only 6-step + total GPT-5.6 Luna cost report for a run."""
+    """Display the backend-only 6-step + total GPT-6 Luna cost report for a run."""
     run_ctx = RunContext(run_id=run_dir.name, runs_root=run_dir.parent)
     if not run_ctx.run_dir.exists():
         console.print(f"[bold red]Run directory not found:[/bold red] {run_ctx.run_dir}")
@@ -469,3 +469,108 @@ def rerender_dashboards(
         console.print(f"[green]Rendered[/green] {out} ({out.stat().st_size:,} bytes)")
         count += 1
     console.print(f"Regenerated {count} standalone dashboard HTML file(s).")
+
+
+@app.command("competitor-check")
+def competitor_check(
+    run_dir: Path = typer.Option(..., "--run-dir", help="Completed Phase 2 run directory containing dashboard_data.json"),
+    mode: Literal["live", "direct"] = typer.Option(
+        "live",
+        "--mode",
+        help="Competitor fetcher mode: live (Orchestrator API) or direct (requests.Session)",
+    ),
+    competitors_file: Optional[Path] = typer.Option(
+        None,
+        "--competitors-file",
+        help="Optional YAML override; by default fresh automated discovery runs via GPT-6 Luna web search + Orchestrator",
+    ),
+) -> None:
+    """Run fresh automated Competitor Filter Check for a completed run without modifying other outputs."""
+    from darkdata_scraper.config import (
+        load_app_config,
+        load_competitors_registry,
+        resolve_competitor_benchmark,
+    )
+    from darkdata_scraper.phase2.competitor_checker import (
+        run_automated_competitor_filter_check,
+        run_competitor_filter_check,
+    )
+    from darkdata_scraper.phase2.dashboard_renderer import render_dashboard_html
+    from darkdata_scraper.phase2.llm_client import Phase2LLMClient
+    from darkdata_scraper.phase2.models import DashboardDataset
+
+    run_ctx = RunContext(run_id=run_dir.name, runs_root=run_dir.parent)
+    if not run_ctx.dashboard_data_path.exists():
+        console.print(f"[bold red]dashboard_data.json not found:[/bold red] {run_ctx.dashboard_data_path}")
+        raise typer.Exit(code=1)
+
+    dataset = DashboardDataset.model_validate_json(
+        run_ctx.dashboard_data_path.read_text(encoding="utf-8")
+    )
+    app_cfg = load_app_config()
+    tracker = RunCostTracker(run_ctx)
+    llm_client = Phase2LLMClient(LLMConfig(), cost_tracker=tracker)
+    fetcher: ListingPageFetcher = (
+        OrchestratorListingFetcher(OrchestratorClient(OrchestratorConfig()), run_id=f"{run_ctx.run_id}-comp")
+        if mode == "live"
+        else DirectHttpFetcher(timeout=25.0)
+    )
+
+    if competitors_file is not None:
+        registry = load_competitors_registry(competitors_file)
+        benchmark = resolve_competitor_benchmark(
+            registry,
+            domain=dataset.schema_info.domain,
+            category_name=dataset.schema_info.category_name,
+            input_url=dataset.meta.input_url,
+        )
+        if benchmark is None:
+            console.print(
+                f"[yellow]No matching 5-competitor benchmark found for {dataset.schema_info.domain} · "
+                f"{dataset.schema_info.category_name} in {competitors_file}[/yellow]"
+            )
+            raise typer.Exit(code=1)
+        summary = run_competitor_filter_check(
+            run_ctx=run_ctx,
+            schema=dataset.schema_info,
+            benchmark=benchmark,
+            llm_client=llm_client,
+            fetcher=fetcher,
+            on_event=lambda msg: console.print(f"[cyan][competitors][/cyan] {msg}"),
+        )
+    else:
+        summary = run_automated_competitor_filter_check(
+            run_ctx=run_ctx,
+            schema=dataset.schema_info,
+            input_url=dataset.meta.input_url,
+            llm_client=llm_client,
+            fetcher=fetcher,
+            target_count=app_cfg.competitor_target_count,
+            max_candidates=app_cfg.competitor_max_candidates,
+            on_event=lambda msg: console.print(f"[cyan][competitors][/cyan] {msg}"),
+        )
+        if summary is None:
+            console.print("[bold red]Automated competitor discovery did not return a valid benchmark.[/bold red]")
+            raise typer.Exit(code=1)
+
+    tracker.write_reports(run_status="completed", sample_size=dataset.meta.sample_size)
+
+    dataset.competitor_benchmark = summary
+    run_ctx.dashboard_data_path.write_text(
+        dataset.model_dump_json(indent=2, by_alias=True),
+        encoding="utf-8",
+    )
+    render_dashboard_html(dataset, run_ctx.dashboard_html_path)
+
+    table = Table(
+        title=(
+            f"Competitor Filter Benchmark — {summary.market} · {summary.category_label} "
+            f"({summary.checked_count}/{summary.competitor_count} verified)"
+        )
+    )
+    table.add_column("Decision Attribute", style="bold")
+    table.add_column("Verified Filters", justify="right", style="dark_orange")
+    for score in summary.attributes:
+        table.add_row(score.attribute, f"{score.yes} of {score.checked}")
+    console.print(table)
+    console.print(f"Internal audit table saved to: [cyan]{run_ctx.competitor_audit_md_path}[/cyan]")

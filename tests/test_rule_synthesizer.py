@@ -76,14 +76,14 @@ def test_load_local_env_and_llm_config(tmp_path: Path, monkeypatch):
 
     env_file = tmp_path / ".env"
     env_file.write_text(
-        'OPENAI_API_KEY="sk-test-secret"\nOPENAI_MODEL=gpt-5.6-luna\nLLM_AUTO_SYNTHESIZE=true\n',
+        'OPENAI_API_KEY="sk-test-secret"\nOPENAI_MODEL=gpt-6-luna\nLLM_AUTO_SYNTHESIZE=true\n',
         encoding="utf-8",
     )
     load_local_env(env_file)
     cfg = LLMConfig()
     assert cfg.configured is True
     assert cfg.api_key == "sk-test-secret"
-    assert cfg.model == "gpt-5.6-luna"
+    assert cfg.model == "gpt-6-luna"
     assert cfg.reasoning_effort == "medium"
     assert cfg.auto_synthesize is True
 
@@ -236,7 +236,7 @@ def test_hybrid_synthesis_end_to_end_and_cache_reuse(tmp_path: Path):
     assert qa_no_key.llm_synthesis_status == "skipped_no_api_key"
     assert qa_no_key.pages_with_missing_required == 1
 
-    # Mock OpenAI gpt-5.6-luna synthesis endpoint (only 1 call expected across both runs)
+    # Mock OpenAI gpt-6-luna synthesis endpoint (only 1 call expected across both runs)
     llm_rule_payload = {
         "notes": "Extracts TrailGear custom spec lines, script JSON state, and size pills",
         "spec_kv_rules": [
@@ -277,11 +277,11 @@ def test_hybrid_synthesis_end_to_end_and_cache_reuse(tmp_path: Path):
         rules_path=RULES_DIR / "apparel_outerwear.yaml",
         auto_synthesize=True,
         site_rules_dir=site_rules_dir,
-        llm_config=LLMConfig(api_key="sk-mock-key", model="gpt-5.6-luna"),
+        llm_config=LLMConfig(api_key="sk-mock-key", model="gpt-6-luna"),
     )
     assert len(responses.calls) == 1
     req_body = json.loads(responses.calls[0].request.body)
-    assert req_body["model"] == "gpt-5.6-luna"
+    assert req_body["model"] == "gpt-6-luna"
     assert req_body["reasoning_effort"] == "medium"
 
     cached_yaml = site_rules_dir / "trailgear.example.com.yaml"
@@ -299,7 +299,7 @@ def test_hybrid_synthesis_end_to_end_and_cache_reuse(tmp_path: Path):
         rules_path=RULES_DIR / "apparel_outerwear.yaml",
         auto_synthesize=True,
         site_rules_dir=site_rules_dir,
-        llm_config=LLMConfig(api_key="sk-mock-key", model="gpt-5.6-luna"),
+        llm_config=LLMConfig(api_key="sk-mock-key", model="gpt-6-luna"),
     )
     assert len(responses.calls) == 1
     assert qa_cached.llm_synthesis_status == "cached_override"
@@ -378,3 +378,73 @@ def test_prune_preserves_late_script_details_and_blocks_brittle_text_xpaths():
     )
     kept_exprs = [s["expr"] for s in sanitized["fields"]["care_instructions"]["sources"]]
     assert kept_exprs == ['//div[@data-testid="specs"]']
+
+
+def test_numeric_price_sanitizes_parse_currency_to_parse_float_and_qa_rejects_currency_code(tmp_path: Path):
+    """parse_currency on numeric price fields must be converted to parse_float, and QA must never count 'GBP' as filled."""
+    from darkdata_scraper.extraction.content_extractor import build_product_record
+    from darkdata_scraper.extraction.exporters import build_qa_report
+
+    soup = parse_html_page(
+        "https://shop.example.com/prd/1",
+        "<html><body><span data-testid='current-price'>£48.00</span></body></html>",
+    ).soup
+    sanitized = validate_and_sanitize_override(
+        {
+            "notes": "bad price transform",
+            "fields": {
+                "price": {
+                    "sources": [{"type": "css", "selector": "[data-testid='current-price']"}],
+                    "transforms": ["strip", "parse_currency"],
+                },
+                "original_price": {
+                    "sources": [{"type": "css", "selector": "[data-testid='previous-price']"}],
+                    "transforms": ["parse_currency"],
+                },
+                "currency": {
+                    "sources": [{"type": "css", "selector": "[data-testid='current-price']"}],
+                    "transforms": ["parse_currency", "parse_float"],
+                },
+            },
+        },
+        [soup],
+    )
+    assert sanitized["fields"]["price"]["transforms"] == ["strip", "parse_float"]
+    assert sanitized["fields"]["original_price"]["transforms"] == ["parse_float"]
+    assert sanitized["fields"]["currency"]["transforms"] == ["parse_currency"]
+
+    # Default LLMConfig routes brain synthesis to gpt-6.2-sol while explicit LLMConfig(model=...) preserves override
+    default_cfg = LLMConfig(api_key="sk-test")
+    assert default_cfg.effective_phase2_model == "gpt-6-luna"
+    assert default_cfg.effective_brain_model == "gpt-6.2-sol"
+    override_cfg = LLMConfig(api_key="sk-test", model="gpt-6-luna")
+    assert override_cfg.effective_brain_model == "gpt-6-luna"
+
+    # QA report must report 0% filled when price is non-numeric ("GBP") vs 100% when numeric (48.0)
+    page = parse_html_page("https://shop.example.com/prd/1", "<html><body><h1>Boot</h1></body></html>")
+    rec_bad = build_product_record(
+        "https://shop.example.com/prd/1",
+        {"html_path": "raw_html/1.html", "final_url": "https://shop.example.com/prd/1"},
+        page,
+        {"product_name": "Boot", "price": "GBP"},
+        [],
+        {"sample_index": 1},
+    )
+    assert rec_bad.price is None
+    qa_bad = build_qa_report([rec_bad], ["product_name", "price"])
+    assert qa_bad.field_fill_counts["price"] == 0
+    assert qa_bad.field_fill_rates_pct["price"] == 0.0
+    assert "price" in qa_bad.missing_required_by_url["https://shop.example.com/prd/1"]
+
+    rec_ok = build_product_record(
+        "https://shop.example.com/prd/2",
+        {"html_path": "raw_html/2.html", "final_url": "https://shop.example.com/prd/2"},
+        page,
+        {"product_name": "Boot 2", "price": 48.0},
+        [],
+        {"sample_index": 2},
+    )
+    assert rec_ok.price == 48.0
+    qa_mix = build_qa_report([rec_bad, rec_ok], ["product_name", "price"])
+    assert qa_mix.field_fill_counts["price"] == 1
+    assert qa_mix.field_fill_rates_pct["price"] == 50.0

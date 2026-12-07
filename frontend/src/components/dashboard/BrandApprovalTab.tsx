@@ -82,11 +82,11 @@ export const BrandApprovalTab: React.FC<BrandApprovalTabProps> = ({
           <div className="flex items-center gap-2">
             <ShieldCheck className="h-5 w-5 text-[#ff7a00]" />
             <h3 className="text-[18px] font-bold text-black">
-              Interactive Brand &amp; Merchandising Approval
+              Interactive Review
             </h3>
           </div>
           <p className="mt-1 max-w-[680px] text-[13px] text-[#4a5b6d]">
-            Resolve unconfirmed specifications or contradictory page values below. Every approval
+            Resolve unconfirmed specifications or contradictory page values below. Every review
             updates the catalog enrichment metrics and search visibility score across this dashboard
             in real time.
           </p>
@@ -102,8 +102,8 @@ export const BrandApprovalTab: React.FC<BrandApprovalTabProps> = ({
               <History className="h-3.5 w-3.5 text-[#ff7a00]" />
               <span>
                 {showHistory
-                  ? 'Hide Approved Log'
-                  : `Approved History (${dataset.approvals_history.length})`}
+                  ? 'Hide Review Log'
+                  : `Review History (${dataset.approvals_history.length})`}
               </span>
             </button>
           )}
@@ -148,7 +148,7 @@ export const BrandApprovalTab: React.FC<BrandApprovalTabProps> = ({
       {showHistory && dataset.approvals_history && dataset.approvals_history.length > 0 && (
         <div className="rounded-[18px] border border-emerald-200 bg-emerald-50/40 p-5">
           <h4 className="text-[14px] font-bold text-emerald-950">
-            Completed Brand Approvals ({dataset.approvals_history.length})
+            Completed Reviews ({dataset.approvals_history.length})
           </h4>
           <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
             {dataset.approvals_history.map((rec) => {

@@ -191,7 +191,7 @@ def _register_mock_openai_sequence() -> None:
 @responses.activate
 def test_phase2_pipeline_workbooks_html_and_web_api(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-phase2-mock")
-    monkeypatch.setenv("OPENAI_MODEL", "gpt-5.6-luna")
+    monkeypatch.setenv("OPENAI_MODEL", "gpt-6-luna")
 
     runs_root = tmp_path / "runs"
     ctx = _seed_phase1_run(runs_root, run_id="p2-test-01")
@@ -201,7 +201,7 @@ def test_phase2_pipeline_workbooks_html_and_web_api(tmp_path: Path, monkeypatch)
         ctx,
         search_mode="simulated",
         generate_workbooks=True,
-        llm_config=LLMConfig(api_key="sk-phase2-mock", model="gpt-5.6-luna"),
+        llm_config=LLMConfig(api_key="sk-phase2-mock", model="gpt-6-luna"),
     )
 
     assert len(responses.calls) == 4

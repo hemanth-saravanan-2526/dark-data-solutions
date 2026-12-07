@@ -320,3 +320,43 @@ def test_audit_deterministically_promotes_storefront_filter_attrs():
     assert products[0].after["Size"].nba is False
     assert "UK 4" in products[0].after["Size"].v
     assert queue == []
+
+
+def test_schema_excludes_price_and_subtypes_normalize_singular_plural():
+    """Price is excluded from filter_attrs/decision_attrs and singular/plural subtypes collapse cleanly."""
+    from darkdata_scraper.phase2.product_auditor import _normalize_subtypes
+    from darkdata_scraper.phase2.schema_discoverer import discover_category_schema
+
+    class _BadSchemaStub:
+        def complete_json(self, prompt: str, payload: dict):
+            return {
+                "retailer_name": "ASOS",
+                "category_name": "Women's Boots",
+                "filter_attrs": [
+                    {"name": "Brand", "label": "Brand"},
+                    {"name": "Price", "label": "Price"},
+                    {"name": "Fit", "label": "Fit"},
+                ],
+                "decision_attrs": [
+                    {"name": "Rating", "label": "Rating", "allowed_values": ["4+", "3+"]},
+                    {"name": "Closure", "label": "Closure", "allowed_values": ["Zip", "Pull-on"]},
+                ],
+            }
+
+    products = [
+        {"brand": "ASOS DESIGN", "colour": "Black", "sizes": ["UK 5"], "price": None}
+        for _ in range(5)
+    ]
+    schema = discover_category_schema(products, [], "https://www.asos.com/women/boots", _BadSchemaStub())
+    assert [a.name for a in schema.filter_attrs] == ["Brand"]
+    assert [a.name for a in schema.decision_attrs] == ["Closure"]
+
+    sample_prods = [
+        AuditedProduct(n=1, url="https://asos.com/1", subtype="Ankle boot"),
+        AuditedProduct(n=2, url="https://asos.com/2", subtype="Ankle boots"),
+        AuditedProduct(n=3, url="https://asos.com/3", subtype="Suede ankle boot with conflicting mid-cut description"),
+    ]
+    _normalize_subtypes(sample_prods)
+    assert sample_prods[0].subtype == "Ankle boots"
+    assert sample_prods[1].subtype == "Ankle boots"
+    assert "conflicting" not in sample_prods[2].subtype.lower()

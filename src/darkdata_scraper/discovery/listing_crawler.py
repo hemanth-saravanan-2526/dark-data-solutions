@@ -53,7 +53,24 @@ UrlSignature = tuple[tuple[str, str | None], ...]
 _SEGMENT_DIGITS_RE = re.compile(r"^\d+$")
 _SEGMENT_HTML_RE = re.compile(r"\.html?$", re.I)
 _IGNORED_FILTER_LABELS = frozenset(
-    {"filter", "filters", "sort", "sort by", "show all filters", "clear all", "reset", "apply"}
+    {
+        "filter",
+        "filters",
+        "all filters",
+        "show filters",
+        "more filters",
+        "show all filters",
+        "sort",
+        "sort by",
+        "order by",
+        "clear",
+        "clear all",
+        "reset",
+        "apply",
+        "close",
+        "done",
+        "view all",
+    }
 )
 _PRICE_RE = re.compile(r"(?:[$€£₹]|USD|EUR|GBP|INR)\s*[\d,]+(?:\.\d{1,2})?", re.I)
 _REVIEW_COUNT_RE = re.compile(r"\((\d{1,5})\)|\b(\d{1,5})\s+reviews?\b", re.I)
@@ -150,6 +167,96 @@ def _extract_card_details(anchor: Tag) -> tuple[str | None, str | None, int | No
     return title, price, review_count, brand_hint, container
 
 
+def _extract_embedded_json_facets(
+    soup: BeautifulSoup,
+    seen_names: set[str],
+    *,
+    max_facets: int = 25,
+) -> list[ListingFilterFacet]:
+    """Generic fallback extracting structured facets/refinements arrays from inline PLP JSON state."""
+    results: list[ListingFilterFacet] = []
+    decoder = json.JSONDecoder()
+
+    def _walk_for_facets(node: Any, depth: int = 0) -> None:
+        if depth > 6 or len(results) >= max_facets:
+            return
+        if isinstance(node, dict):
+            for key, val in node.items():
+                low_k = str(key).lower()
+                if low_k in {"facets", "refinements", "filtergroups", "filters"} and isinstance(val, list):
+                    for f_obj in val:
+                        if not isinstance(f_obj, dict) or len(results) >= max_facets:
+                            continue
+                        raw_name = (
+                            f_obj.get("name")
+                            or f_obj.get("label")
+                            or f_obj.get("displayName")
+                            or f_obj.get("title")
+                            or ""
+                        )
+                        name = re.sub(r"\s+", " ", str(raw_name)).strip()
+                        if (
+                            not name
+                            or len(name) > 50
+                            or name.lower() in _IGNORED_FILTER_LABELS
+                            or name.lower() in {"price", "price range"}
+                            or name.lower() in seen_names
+                        ):
+                            continue
+                        raw_vals = (
+                            f_obj.get("facetValues")
+                            or f_obj.get("values")
+                            or f_obj.get("options")
+                            or f_obj.get("items")
+                            or []
+                        )
+                        options: list[str] = []
+                        if isinstance(raw_vals, list):
+                            for ov in raw_vals[:60]:
+                                if isinstance(ov, dict):
+                                    o_label = ov.get("name") or ov.get("label") or ov.get("displayName") or ov.get("value") or ""
+                                elif isinstance(ov, str):
+                                    o_label = ov
+                                else:
+                                    o_label = ""
+                                clean_opt = re.sub(r"\s*\(\d+\)\s*$", "", re.sub(r"\s+", " ", str(o_label)).strip())
+                                if clean_opt and clean_opt.lower() != name.lower() and clean_opt not in options:
+                                    options.append(clean_opt)
+                        if options or low_k in {"facets", "refinements"}:
+                            seen_names.add(name.lower())
+                            results.append(ListingFilterFacet(name=name, options=options[:50]))
+                else:
+                    _walk_for_facets(val, depth + 1)
+        elif isinstance(node, list):
+            for item in node[:40]:
+                _walk_for_facets(item, depth + 1)
+
+    for sc in soup.find_all("script"):
+        raw = (sc.string or sc.get_text() or "").strip()
+        if not raw or len(raw) < 30 or len(raw) > 2_000_000:
+            continue
+        low = raw.lower()
+        if '"facets"' not in low and '"refinements"' not in low and '"facetvalues"' not in low:
+            continue
+        parsed_any = False
+        if raw.startswith("{") or raw.startswith("["):
+            try:
+                _walk_for_facets(json.loads(raw))
+                parsed_any = True
+            except Exception:
+                pass
+        if not parsed_any:
+            for m in re.finditer(r'"(?:facets|refinements)"\s*:\s*\[', raw):
+                try:
+                    arr_val, _ = decoder.raw_decode(raw, m.end() - 1)
+                    _walk_for_facets({"facets": arr_val})
+                except Exception:
+                    continue
+        if len(results) >= max_facets:
+            break
+    return results
+
+
 def extract_listing_filters(soup: BeautifulSoup) -> list[ListingFilterFacet]:
     """Extract existing shopper filter facets & options from listing Page 1."""
     facets: list[ListingFilterFacet] = []
@@ -209,6 +316,25 @@ def extract_listing_filters(soup: BeautifulSoup) -> list[ListingFilterFacet]:
         if name.lower() not in seen_names:
             seen_names.add(name.lower())
             facets.append(ListingFilterFacet(name=name, options=[]))
+
+    # Additive capture for modern React / SPA refinement accordions & filter bar buttons (e.g. ASOS, M&S, SFCC)
+    for btn in soup.select(
+        "[data-auto-id*='refinement' i] button, [data-auto-id*='filter' i] button, "
+        "[data-testid*='facet' i] button, [class*='refinement' i] button, "
+        "ul[data-auto-id='mediumRefinements'] li button"
+    ):
+        raw_label = btn.get_text(" ", strip=True) or (btn.get("aria-label") or "")
+        raw_label = re.sub(r"\s*\(\d+\)\s*$", "", raw_label)
+        name = re.sub(r"^filter\s+by\s+", "", re.sub(r"\s+", " ", raw_label).strip(), flags=re.I)
+        if not name or len(name) > 50 or name.lower() in _IGNORED_FILTER_LABELS:
+            continue
+        if name.lower() not in seen_names:
+            seen_names.add(name.lower())
+            facets.append(ListingFilterFacet(name=name, options=[]))
+
+    # Fallback: inspect inline JSON facets/refinements when DOM filter controls are collapsed/unrendered
+    if len(facets) < 4:
+        facets.extend(_extract_embedded_json_facets(soup, seen_names))
 
     return facets
 

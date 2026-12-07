@@ -18,6 +18,9 @@ def _flatten_value(val: Any) -> str:
     return str(val)
 
 
+_NUMERIC_QA_FIELDS = frozenset({"price", "original_price", "rating", "review_count"})
+
+
 def build_qa_report(records: list[ProductRecord], field_names: list[str]) -> ExtractionQAReport:
     """Compute per-field fill counts, fill rates (%), and missing required diagnostics."""
     total = len(records)
@@ -25,12 +28,19 @@ def build_qa_report(records: list[ProductRecord], field_names: list[str]) -> Ext
     missing_by_url: dict[str, list[str]] = {}
 
     for rec in records:
+        rec_missing = list(rec.missing_required_fields or [])
         for fname in field_names:
-            val = rec.extracted_fields.get(fname)
-            if val is not None and val != "" and val != {} and val != []:
-                fill_counts[fname] += 1
-        if rec.missing_required_fields:
-            missing_by_url[rec.source_url] = rec.missing_required_fields
+            if fname in _NUMERIC_QA_FIELDS:
+                if getattr(rec, fname, None) is not None:
+                    fill_counts[fname] += 1
+                elif fname == "price" and "price" not in rec_missing:
+                    rec_missing.append("price")
+            else:
+                val = rec.extracted_fields.get(fname)
+                if val is not None and val != "" and val != {} and val != []:
+                    fill_counts[fname] += 1
+        if rec_missing:
+            missing_by_url[rec.source_url] = rec_missing
 
     fill_rates = {
         fname: round((count / total) * 100.0, 2) if total else 0.0

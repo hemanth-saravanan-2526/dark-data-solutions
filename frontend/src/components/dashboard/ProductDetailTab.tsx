@@ -37,7 +37,7 @@ function getAfterChangeTag(
 ): { label: string; cls: string } {
   if (isPending) {
     return {
-      label: 'Need brand approval',
+      label: 'Needs review',
       cls: 'border border-amber-300 bg-amber-50 text-amber-900',
     };
   }
@@ -607,7 +607,7 @@ export const ProductDetailTab: React.FC<ProductDetailTabProps> = ({
                           <div className="font-semibold text-black">
                             {pending ? (
                               <span className="font-normal italic text-[#4a5b6d]">
-                                Need brand approval
+                                Needs review
                               </span>
                             ) : (
                               aState?.v || '—'
@@ -686,7 +686,7 @@ export const ProductDetailTab: React.FC<ProductDetailTabProps> = ({
                         })}
                         {grp.nbaTotal > 0 && (
                           <div className="mt-0.5 text-[11.5px] text-[#4a5b6d]">
-                            {grp.nbaTotal} need brand approval
+                            {grp.nbaTotal} need review
                             {grp.currentPending ? ' (incl. this product)' : ''}
                           </div>
                         )}
@@ -829,7 +829,7 @@ export const ProductDetailTab: React.FC<ProductDetailTabProps> = ({
                 <span className="text-[20px] font-bold text-[#ff7a00]">{afterCount}</span>
                 <span className="text-[#4a5b6d]">
                   of {applicableAttrs.length}
-                  {pendingCount > 0 ? ` · ${pendingCount} need brand approval` : ''}
+                  {pendingCount > 0 ? ` · ${pendingCount} need review` : ''}
                 </span>
               </div>
 
@@ -899,7 +899,7 @@ export const ProductDetailTab: React.FC<ProductDetailTabProps> = ({
                               </span>
                             ) : aChip.kind === 'pending' ? (
                               <span className="inline-block rounded-full border border-dashed border-[#94a3b8] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#475569]">
-                                Need brand approval
+                                Needs review
                               </span>
                             ) : (
                               <div className="flex flex-wrap items-center gap-1.5">

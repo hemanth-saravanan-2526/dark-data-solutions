@@ -73,7 +73,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     { id: 'products', label: 'Product detail', icon: Layers },
     {
       id: 'approvals',
-      label: 'Brand approval',
+      label: 'Review',
       icon: ShieldCheck,
       badge: dataset.brand_approval_queue.length,
     },

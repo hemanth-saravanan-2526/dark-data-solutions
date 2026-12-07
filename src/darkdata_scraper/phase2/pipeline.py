@@ -7,15 +7,33 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from darkdata_scraper.config import LLMConfig, RunContext, load_app_config
+from darkdata_scraper.config import (
+    PACKAGE_ROOT,
+    LLMConfig,
+    OrchestratorConfig,
+    RunContext,
+    load_app_config,
+    load_competitors_registry,
+    resolve_competitor_benchmark,
+)
 from darkdata_scraper.cost_tracker import RunCostTracker
+from darkdata_scraper.discovery.page_fetcher import (
+    ListingPageFetcher,
+    OrchestratorListingFetcher,
+)
+from darkdata_scraper.orchestrator.client import OrchestratorClient
+from darkdata_scraper.phase2.competitor_checker import (
+    run_automated_competitor_filter_check,
+    run_competitor_filter_check,
+)
 from darkdata_scraper.phase2.dashboard_renderer import render_dashboard_html
-from darkdata_scraper.phase2.llm_client import Phase2LLMClient, call_phase2_json
+from darkdata_scraper.phase2.llm_client import Phase2LLMClient, call_phase2_json, resolve_brain_model
 from darkdata_scraper.phase2.logo_extractor import ensure_retailer_logo_url
 from darkdata_scraper.phase2.metrics import compute_summary_metrics
 from darkdata_scraper.phase2.models import (
     AuditedProduct,
     CategorySchema,
+    CompetitorBenchmarkSummary,
     DashboardDataset,
     DashboardMeta,
     SearchQueryResult,
@@ -89,6 +107,7 @@ def _generate_executive_findings(
             },
             step_key="impact_report",
             operation="executive_findings",
+            model_override=resolve_brain_model(llm_client),
         )
         findings = [str(f).strip() for f in (resp.get("key_findings") or []) if str(f).strip()]
         extra_li = [str(x).strip() for x in (resp.get("listing_issues") or []) if str(x).strip()]
@@ -116,6 +135,9 @@ def run_phase2_analysis(
     generate_workbooks: bool | None = None,
     llm_config: LLMConfig | None = None,
     cost_tracker: RunCostTracker | None = None,
+    competitors_config_path: Path | None = None,
+    competitor_fetcher: ListingPageFetcher | None = None,
+    enable_competitor_check: bool | None = None,
     on_event: Callable[[str], None] | None = None,
 ) -> DashboardDataset:
     """
@@ -224,6 +246,60 @@ def run_phase2_analysis(
 
         retailer_logo_url = ensure_retailer_logo_url(run_ctx, input_url=input_url)
 
+        competitor_benchmark: CompetitorBenchmarkSummary | None = None
+        if competitors_config_path is not None and enable_competitor_check is not False:
+            registry = load_competitors_registry(competitors_config_path)
+            matched_bench = resolve_competitor_benchmark(
+                registry,
+                domain=schema.domain,
+                category_name=schema.category_name,
+                input_url=input_url,
+            )
+            if matched_bench is not None:
+                _emit(
+                    f"Checking competitor filters ({matched_bench.market} · "
+                    f"{matched_bench.category_label})..."
+                )
+                competitor_benchmark = run_competitor_filter_check(
+                    run_ctx=run_ctx,
+                    schema=schema,
+                    benchmark=matched_bench,
+                    llm_client=llm_client,
+                    fetcher=competitor_fetcher,
+                    on_event=_emit,
+                )
+        elif enable_competitor_check is not False and app_cfg.enable_competitor_check and (
+            enable_competitor_check is True
+            or competitor_fetcher is not None
+            or effective_search_mode != "simulated"
+        ):
+            try:
+                _emit(f"Discovering & verifying {app_cfg.competitor_target_count} real competitors for {schema.domain}...")
+                active_comp_fetcher = competitor_fetcher or OrchestratorListingFetcher(
+                    OrchestratorClient(OrchestratorConfig()),
+                    run_id=f"{run_ctx.run_id}-comp",
+                )
+                competitor_benchmark = run_automated_competitor_filter_check(
+                    run_ctx=run_ctx,
+                    schema=schema,
+                    input_url=input_url,
+                    llm_client=llm_client,
+                    fetcher=active_comp_fetcher,
+                    target_count=app_cfg.competitor_target_count,
+                    max_candidates=app_cfg.competitor_max_candidates,
+                    on_event=_emit,
+                )
+                if competitor_benchmark is not None:
+                    _emit(
+                        f"Competitor benchmark ready: {competitor_benchmark.checked_count} of "
+                        f"{competitor_benchmark.competitor_count} verified working"
+                    )
+            except Exception as comp_exc:
+                _emit(f"Competitor filter check skipped safely: {comp_exc}")
+
+        brain_model = cfg.effective_brain_model
+        bulk_model = cfg.effective_phase2_model
+        model_label = f"{brain_model} + {bulk_model}" if brain_model != bulk_model else bulk_model
         meta = DashboardMeta(
             run_id=run_ctx.run_id,
             retailer_name=schema.retailer_name,
@@ -237,7 +313,7 @@ def run_phase2_analysis(
             currency_code=schema.currency_code,
             currency_symbol=schema.currency_symbol,
             search_mode=actual_search_mode,  # type: ignore[arg-type]
-            model_used=cfg.effective_phase2_model,
+            model_used=model_label,
             generated_at=datetime.now(timezone.utc).isoformat(),
         )
 
@@ -250,6 +326,7 @@ def run_phase2_analysis(
             listing_issues=listing_issues,
             brand_approval_queue=approval_queue,
             summary_metrics=summary_metrics,
+            competitor_benchmark=competitor_benchmark,
         )
 
         # Step 5: Persist dashboard_data.json, standalone White & Orange HTML, CSV, and 4 Workbooks

@@ -197,6 +197,21 @@ export interface DashboardMeta {
   generated_at: string;
 }
 
+export interface CompetitorAttributeScore {
+  attribute: string;
+  yes: number;
+  checked: number;
+}
+
+export interface CompetitorBenchmarkSummary {
+  competitor_count: number;
+  checked_count: number;
+  market: string;
+  category_label: string;
+  checked_date: string;
+  attributes: CompetitorAttributeScore[];
+}
+
 export interface DashboardDataset {
   meta: DashboardMeta;
   schema: CategorySchema;
@@ -207,6 +222,7 @@ export interface DashboardDataset {
   brand_approval_queue: BrandApprovalItem[];
   approvals_history?: ApprovalRecord[];
   summary_metrics: SummaryMetrics;
+  competitor_benchmark?: CompetitorBenchmarkSummary | null;
 }
 
 export interface DashboardSummaryCard {

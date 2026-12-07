@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from typing import Any, Callable
 
@@ -24,7 +25,7 @@ Return ONLY a valid JSON object matching this schema. For EACH product in the ba
   "products": [
     {
       "n": 1,
-      "subtype": "Clean concise normalized subtype (e.g. Puffer & Down, Wool & Felt, Tote, Crossbody, Suit, Tuxedo, or Separate with wrong type)",
+      "subtype": "Canonical concise 1-3 word plural category subtype (e.g. 'Ankle boots', 'Knee-high boots', 'Puffer & Down', 'Tote bags' — NEVER full sentences, conflict descriptions, or extra adjectives)",
       "today": {
         "<attr_name>": {
           "st": "filter | page | name | na | nap",
@@ -449,4 +450,38 @@ def audit_and_enrich_products(
                 )
             )
 
+    _normalize_subtypes(audited_products)
     return audited_products, approval_queue, listing_issues
+
+
+def _normalize_subtypes(products: list[AuditedProduct]) -> None:
+    """Collapse singular/plural variants and strip verbose conflict clauses in product subtypes."""
+    if not products:
+        return
+
+    cleaned_raw: list[str] = []
+    for p in products:
+        sub = re.sub(r"\s+", " ", (p.subtype or "Other")).strip()
+        sub = re.split(r"\s+(?:with|conflicting|where|featuring)\b", sub, maxsplit=1, flags=re.I)[0].strip(" ,;-")
+        if len(sub) > 35:
+            words = sub.split()
+            sub = " ".join(words[:3]).strip()
+        cleaned_raw.append(sub or "Other")
+
+    # Map lowercase forms -> preferred display label (preferring plural when both 'X' and 'Xs' appear)
+    counts = Counter(s.lower() for s in cleaned_raw)
+    canonical_display: dict[str, str] = {}
+    for s in cleaned_raw:
+        low = s.lower()
+        if low not in canonical_display:
+            canonical_display[low] = s[:1].upper() + s[1:] if s else "Other"
+
+    plural_merge: dict[str, str] = {}
+    for low in list(counts):
+        if not low.endswith("s") and f"{low}s" in counts:
+            plural_merge[low] = canonical_display[f"{low}s"]
+        else:
+            plural_merge[low] = canonical_display[low]
+
+    for p, sub in zip(products, cleaned_raw):
+        p.subtype = plural_merge.get(sub.lower(), sub)

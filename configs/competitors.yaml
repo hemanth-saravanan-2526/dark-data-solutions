@@ -1,0 +1,44 @@
+# Backend-only competitor benchmark lists for the Competitor Filter Check step.
+# NEVER exposed to the client frontend, standalone HTML, dashboard_data.json, or Web API.
+#
+# Each entry must supply:
+# - market: Country/market label shown in the table footnote (e.g. "UK", "Germany", "US")
+# - category_label: Client-facing category label for the footnote (e.g. "women's boots")
+# - match_categories: Category aliases matched case-insensitively against the audited category
+# - match_domains: Optional client domain hints (e.g. ["asos.com"])
+# - competitors: Exactly 5 retailer objects ({ name, url }) supplied by the team
+#
+# Example:
+# benchmarks:
+#   - market: "UK"
+#     category_label: "women's boots"
+#     match_categories: ["women's boots", "womens boots", "boots"]
+#     match_domains: ["asos.com"]
+#     competitors:
+#       - name: "Retailer A"
+#         url: "https://example-a.co.uk/women/boots"
+#       - name: "Retailer B"
+#         url: "https://example-b.co.uk/women/boots"
+#       - name: "Retailer C"
+#         url: "https://example-c.co.uk/women/boots"
+#       - name: "Retailer D"
+#         url: "https://example-d.co.uk/women/boots"
+#       - name: "Retailer E"
+#         url: "https://example-e.co.uk/women/boots"
+
+benchmarks:
+  - market: "UK"
+    category_label: "women's boots"
+    match_categories: ["women's boots", "womens boots", "boots"]
+    match_domains: ["asos.com"]
+    competitors:
+      - name: "Next"
+        url: "https://www.next.co.uk/shop/gender-women-productaffiliation-footwear/category-boots"
+      - name: "Marks & Spencer"
+        url: "https://www.marksandspencer.com/l/women/footwear/boots"
+      - name: "John Lewis"
+        url: "https://www.johnlewis.com/browse/women/womens-boots"
+      - name: "Zalando UK"
+        url: "https://www.zalando.co.uk/womens-shoes-boots/"
+      - name: "Schuh"
+        url: "https://www.schuh.co.uk/womens/boots/"

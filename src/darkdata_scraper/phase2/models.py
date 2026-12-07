@@ -177,6 +177,25 @@ class DashboardMeta(BaseModel):
     generated_at: str
 
 
+class CompetitorAttributeScore(BaseModel):
+    """Client-safe anonymized count of competitors offering a real filter for one decision attribute."""
+
+    attribute: str
+    yes: int = 0
+    checked: int = 0
+
+
+class CompetitorBenchmarkSummary(BaseModel):
+    """Client-safe anonymized competitor filter benchmark (never contains competitor names or URLs)."""
+
+    competitor_count: int = 5
+    checked_count: int = 0
+    market: str
+    category_label: str
+    checked_date: str
+    attributes: list[CompetitorAttributeScore] = Field(default_factory=list)
+
+
 class DashboardDataset(BaseModel):
     """Complete dynamic payload powering dashboard_data.json, HTML UI, and workbooks."""
 
@@ -189,5 +208,6 @@ class DashboardDataset(BaseModel):
     brand_approval_queue: list[BrandApprovalItem] = Field(default_factory=list)
     approvals_history: list[ApprovalRecord] = Field(default_factory=list)
     summary_metrics: dict[str, Any] = Field(default_factory=dict)
+    competitor_benchmark: CompetitorBenchmarkSummary | None = None
 
     model_config = {"populate_by_name": True}

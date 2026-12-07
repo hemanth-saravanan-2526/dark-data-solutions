@@ -30,8 +30,10 @@ from darkdata_scraper.extraction.rule_engine import (
     evaluate_rules,
     load_rules,
 )
-from darkdata_scraper.extraction.transforms import _TRANSFORMS
+from darkdata_scraper.extraction.transforms import _TRANSFORMS, transform_parse_float
 from darkdata_scraper.models import ExtractionQAReport
+
+_NUMERIC_FIELDS: frozenset[str] = frozenset({"price", "original_price", "rating", "review_count"})
 
 CORE_AUDIT_FIELDS: tuple[str, ...] = (
     "product_name",
@@ -306,6 +308,7 @@ def validate_and_sanitize_override(
                 continue
 
             entry: dict[str, Any] = {"sources": valid_sources}
+            field_key = fname.strip()
             raw_transforms = fspec.get("transforms")
             if isinstance(raw_transforms, list):
                 safe_t = [
@@ -313,11 +316,26 @@ def validate_and_sanitize_override(
                     for t in raw_transforms
                     if str(t) in _TRANSFORMS or str(t).startswith("regex:")
                 ]
-                if safe_t:
-                    entry["transforms"] = safe_t
+            else:
+                safe_t = []
+
+            if field_key in _NUMERIC_FIELDS:
+                fixed_t: list[str] = []
+                for t in safe_t:
+                    mapped = "parse_float" if t == "parse_currency" else t
+                    if mapped not in fixed_t:
+                        fixed_t.append(mapped)
+                if field_key in {"price", "original_price"} and "parse_float" not in fixed_t:
+                    fixed_t.append("parse_float")
+                safe_t = fixed_t
+            elif field_key == "currency":
+                safe_t = [t for t in safe_t if t != "parse_float"]
+
+            if safe_t:
+                entry["transforms"] = safe_t
             if "required" in fspec:
                 entry["required"] = bool(fspec["required"])
-            clean_fields[fname.strip()] = entry
+            clean_fields[field_key] = entry
 
     return {
         "spec_kv_rules": clean_kv_rules,
@@ -357,6 +375,7 @@ STRICT FIELD TYPE CONSTRAINTS:
 - `specifications` MUST produce a `dict[str, str]` (use `spec_kv_rules` or `css_kv`; NEVER emit `css_all` or `css` returning a list/string for `specifications` — plain bullet lists belong in `description`, or omit `specifications` if only flat bullets exist).
 - `sizes`, `available_colours`, `gallery_images` MUST produce a `list[str]` (use `css_all` or `script_json`).
 - All other fields (`product_name`, `brand`, `sku`, `retailer_product_type`, `price`, `original_price`, `currency`, `colour`, `rating`, `review_count`, `material_composition`, `care_instructions`, `description`) MUST produce a single scalar value (`css`, `meta`, `json_ld`, `script_json`, `spec_table`, `regex`).
+- Numeric transforms rule (CRITICAL): `price`, `original_price`, `rating`, and `review_count` MUST use `parse_float` (which extracts numeric values like `"£48.00"` -> `48.0`). NEVER use `parse_currency` on `price` or `original_price` — `parse_currency` returns ISO currency codes (`"GBP"`, `"USD"`) and belongs ONLY on `currency`.
 
 Capture EVERY product attribute present on this site for its category — not only apparel/fashion fields. Inspect DOM accordions, feature lists, specification tables, variant selectors, and inline JSON payloads (`__NEXT_DATA__`, JSON-LD, product state scripts). Prefer clean semantic selectors over fragile hashed CSS classes, and NEVER emit brittle product-specific literal text XPaths like `contains(text(), "Treat with")` that only match one item."""
 
@@ -402,8 +421,9 @@ class OpenAIRuleSynthesizer:
             "Authorization": f"Bearer {self.config.api_key}",
             "Content-Type": "application/json",
         }
+        brain_model = self.config.effective_brain_model
         payload: dict[str, Any] = {
-            "model": self.config.model,
+            "model": brain_model,
             "reasoning_effort": self.config.reasoning_effort,
             "response_format": {"type": "json_object"},
             "messages": [
@@ -431,7 +451,7 @@ class OpenAIRuleSynthesizer:
 
         if resp.status_code >= 400:
             raise RuntimeError(
-                f"OpenAI API error {resp.status_code} ({self.config.model}): {resp.text[:300]}"
+                f"OpenAI API error {resp.status_code} ({brain_model}): {resp.text[:300]}"
             )
 
         data = resp.json()
@@ -439,8 +459,8 @@ class OpenAIRuleSynthesizer:
             self.cost_tracker.record_call(
                 step_key="deep_page_read",
                 operation="rule_synthesis",
-                model_requested=self.config.model,
-                model_response=str(data.get("model") or self.config.model),
+                model_requested=brain_model,
+                model_response=str(data.get("model") or brain_model),
                 raw_usage=data.get("usage"),
                 latency_ms=int((time.perf_counter() - t0) * 1000),
             )
@@ -476,7 +496,10 @@ def _count_filled_targets(
         fields, _ = evaluate_rules(page, rules)
         for fname in targets:
             val = page.specifications if fname == "specifications" else fields.get(fname)
-            if val is not None and val != "" and val != {} and val != []:
+            if fname in _NUMERIC_FIELDS:
+                if transform_parse_float(val) is not None:
+                    total += 1
+            elif val is not None and val != "" and val != {} and val != []:
                 total += 1
     return total
 
@@ -517,11 +540,12 @@ def synthesize_site_rules_for_run(
             if html_file.exists():
                 samples.append((rec["url"], html_file))
 
+    brain_model = cfg.effective_brain_model
     if not samples:
         return SynthesisResult(
             status="no_samples",
             domain="unknown-site",
-            model=cfg.model,
+            model=brain_model,
             error="No cached HTML files found in fetch_manifest.jsonl",
         )
 
@@ -534,7 +558,7 @@ def synthesize_site_rules_for_run(
             status="skipped_existing",
             domain=domain,
             site_rules_path=str(target_path),
-            model=cfg.model,
+            model=brain_model,
             notes=f"Reusing existing cached site rules: {target_path.name}",
         )
 
@@ -543,7 +567,7 @@ def synthesize_site_rules_for_run(
             status="skipped_no_api_key",
             domain=domain,
             site_rules_path=str(target_path),
-            model=cfg.model,
+            model=brain_model,
             notes="OPENAI_API_KEY not configured in .env; skipping LLM rule synthesis.",
         )
 
@@ -599,7 +623,7 @@ def synthesize_site_rules_for_run(
 
     worst_url, worst_path = benchmark_samples[worst_idx]
     pruned = prune_html_for_llm(_read_html_snapshot(worst_path))
-    _emit(f"Calling {cfg.model} once for {domain} to synthesize rules for: {', '.join(target_fields)}")
+    _emit(f"Calling {brain_model} once for {domain} to synthesize rules for: {', '.join(target_fields)}")
 
     tracker = cost_tracker or RunCostTracker(run_ctx)
     synthesizer = OpenAIRuleSynthesizer(cfg, cost_tracker=tracker)
@@ -616,7 +640,7 @@ def synthesize_site_rules_for_run(
         return SynthesisResult(
             status="skipped_no_improvement",
             domain=domain,
-            model=cfg.model,
+            model=brain_model,
             target_fields=target_fields,
             before_filled=before_filled,
             after_filled=before_filled,
@@ -626,7 +650,7 @@ def synthesize_site_rules_for_run(
     tmp_override_path = run_ctx.run_dir / "_candidate_site_rules.yaml"
     candidate_doc = {
         "domain": domain,
-        "generated_by_model": cfg.model,
+        "generated_by_model": brain_model,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "notes": sanitized.get("notes") or "",
         "spec_kv_rules": sanitized["spec_kv_rules"],
@@ -666,7 +690,7 @@ def synthesize_site_rules_for_run(
         return SynthesisResult(
             status="skipped_validation_error",
             domain=domain,
-            model=cfg.model,
+            model=brain_model,
             target_fields=target_fields,
             before_filled=before_filled,
             after_filled=before_filled,
@@ -684,7 +708,7 @@ def synthesize_site_rules_for_run(
         return SynthesisResult(
             status="skipped_no_improvement",
             domain=domain,
-            model=cfg.model,
+            model=brain_model,
             target_fields=target_fields,
             before_filled=before_filled,
             after_filled=after_filled,
@@ -703,7 +727,7 @@ def synthesize_site_rules_for_run(
         status="synthesized",
         domain=domain,
         site_rules_path=str(target_path),
-        model=cfg.model,
+        model=brain_model,
         target_fields=target_fields,
         before_filled=before_filled,
         after_filled=after_filled,

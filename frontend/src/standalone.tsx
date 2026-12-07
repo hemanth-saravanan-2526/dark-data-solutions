@@ -191,7 +191,7 @@ const StandaloneDashboardApp: React.FC = () => {
             nextAfter !== prevAfter
               ? `Coverage lifted from ${prevAfter}% to ${nextAfter}%.`
               : 'Catalog enriched and metrics recalculated.';
-          setToastMessage(`Brand approval saved. ${liftMsg}`);
+          setToastMessage(`Review saved. ${liftMsg}`);
         } catch {
           // Fall back to local preview state if backend API is unavailable
         }
@@ -199,7 +199,7 @@ const StandaloneDashboardApp: React.FC = () => {
       if (!persisted) {
         setDataset((curr) => (curr ? applyApprovalsLocally(curr, updates) : curr));
         setToastMessage(
-          'Brand approval applied in this preview (open in the web console to persist to server).'
+          'Review applied in this preview (open in the web console to persist to server).'
         );
       }
       window.setTimeout(() => setToastMessage(null), 5000);

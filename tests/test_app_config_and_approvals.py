@@ -176,7 +176,7 @@ def _build_sample_dataset(run_ctx: RunContext) -> DashboardDataset:
             sample_size=1,
             total_catalog_products=120,
             search_mode="simulated",
-            model_used="gpt-5.6-luna",
+            model_used="gpt-6-luna",
             generated_at="2026-12-01T00:00:00+00:00",
         ),
         schema=schema,

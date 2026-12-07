@@ -10,11 +10,12 @@ from typing import Any
 from urllib.parse import urlparse
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SITE_CONFIG_PATH = PACKAGE_ROOT / "configs" / "default_site.yaml"
 DEFAULT_APP_CONFIG_PATH = PACKAGE_ROOT / "configs" / "app_config.yaml"
+DEFAULT_COMPETITORS_CONFIG_PATH = PACKAGE_ROOT / "configs" / "competitors.yaml"
 DEFAULT_RULES_PATH = PACKAGE_ROOT / "configs" / "rules" / "default_pdp_rules.yaml"
 SITE_RULES_DIR = PACKAGE_ROOT / "configs" / "rules" / "sites"
 
@@ -221,6 +222,11 @@ class AppPipelineConfig(BaseModel):
     base_rules_pack: str = "default_pdp_rules.yaml"
     always_synthesize_rules: bool = True
     generate_backend_workbooks: bool = True
+    enable_competitor_check: bool = True
+    competitor_discovery_mode: str = "auto"
+    competitor_target_count: int = 5
+    competitor_max_candidates: int = 15
+    competitors_config_path: str = "competitors.yaml"
     core_product_types: list[str] = Field(default_factory=list)
 
 
@@ -233,6 +239,152 @@ def load_app_config(config_path: Path | None = None) -> AppPipelineConfig:
     if isinstance(data, dict) and isinstance(data.get("pipeline"), dict):
         data = data["pipeline"]
     return AppPipelineConfig.model_validate(data)
+
+
+class CompetitorEntry(BaseModel):
+    """Single team-supplied competitor entry for category filter checking."""
+
+    name: str
+    url: str
+
+    @field_validator("name", "url")
+    @classmethod
+    def _strip_non_empty(cls, value: str) -> str:
+        cleaned = str(value).strip()
+        if not cleaned:
+            raise ValueError("Competitor name and url must be non-empty.")
+        return cleaned
+
+
+class CompetitorBenchmarkConfig(BaseModel):
+    """Team-supplied 5-competitor benchmark definition for one market + category."""
+
+    market: str
+    category_label: str
+    match_categories: list[str] = Field(default_factory=list)
+    match_domains: list[str] = Field(default_factory=list)
+    competitors: list[CompetitorEntry]
+
+    @field_validator("market", "category_label")
+    @classmethod
+    def _strip_meta(cls, value: str) -> str:
+        cleaned = str(value).strip()
+        if not cleaned:
+            raise ValueError("Benchmark market and category_label must be non-empty.")
+        return cleaned
+
+    @model_validator(mode="after")
+    def _validate_five_unique_competitors(self) -> "CompetitorBenchmarkConfig":
+        if len(self.competitors) != 5:
+            raise ValueError(
+                f"Competitor benchmark '{self.market} / {self.category_label}' must contain exactly 5 competitors, got {len(self.competitors)}."
+            )
+        seen_names: set[str] = set()
+        seen_urls: set[str] = set()
+        for entry in self.competitors:
+            norm_name = entry.name.lower()
+            norm_url = entry.url.rstrip("/").lower()
+            if norm_name in seen_names:
+                raise ValueError(f"Duplicate competitor name '{entry.name}' in benchmark.")
+            if norm_url in seen_urls:
+                raise ValueError(f"Duplicate competitor url '{entry.url}' in benchmark.")
+            seen_names.add(norm_name)
+            seen_urls.add(norm_url)
+        return self
+
+
+class CompetitorsRegistry(BaseModel):
+    """Backend-only registry of team-supplied competitor lists loaded from YAML."""
+
+    benchmarks: list[CompetitorBenchmarkConfig] = Field(default_factory=list)
+
+
+def _normalize_category_token(value: str) -> str:
+    cleaned = re.sub(r"['’`]+", "", str(value or "").lower())
+    cleaned = re.sub(r"[^a-z0-9]+", " ", cleaned).strip()
+    return cleaned
+
+
+def _normalize_domain_token(value: str) -> str:
+    raw = str(value or "").strip().lower()
+    if "://" in raw:
+        raw = urlparse(raw).netloc or raw
+    raw = raw.split(":")[0]
+    if raw.startswith("www."):
+        raw = raw[4:]
+    return raw
+
+
+def load_competitors_registry(config_path: Path | str | None = None) -> CompetitorsRegistry:
+    """Load backend-only competitor benchmark definitions from configs/competitors.yaml."""
+    if config_path is None:
+        path = DEFAULT_COMPETITORS_CONFIG_PATH
+    else:
+        candidate = Path(config_path)
+        if candidate.is_absolute() or candidate.exists():
+            path = candidate
+        else:
+            pkg_candidate = PACKAGE_ROOT / "configs" / candidate
+            path = pkg_candidate if pkg_candidate.exists() else candidate
+    if not path.exists():
+        return CompetitorsRegistry()
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    if not isinstance(data, dict):
+        return CompetitorsRegistry()
+    return CompetitorsRegistry.model_validate(data)
+
+
+def resolve_competitor_benchmark(
+    registry: CompetitorsRegistry,
+    *,
+    domain: str,
+    category_name: str,
+    input_url: str = "",
+) -> CompetitorBenchmarkConfig | None:
+    """Find the best matching team-supplied 5-competitor list for (domain, category)."""
+    client_domain = _normalize_domain_token(domain or input_url)
+    client_cat = _normalize_category_token(category_name)
+    if not client_cat:
+        return None
+
+    client_tokens = set(client_cat.split())
+    best_score = -1
+    best_match: CompetitorBenchmarkConfig | None = None
+
+    for bench in registry.benchmarks:
+        domain_patterns = [_normalize_domain_token(d) for d in bench.match_domains if str(d).strip()]
+        domain_matched = False
+        if domain_patterns:
+            if not client_domain or not any(
+                client_domain == dp or client_domain.endswith(f".{dp}") for dp in domain_patterns
+            ):
+                continue
+            domain_matched = True
+
+        aliases = [bench.category_label, *bench.match_categories]
+        cat_score = 0
+        for alias in aliases:
+            norm_alias = _normalize_category_token(alias)
+            if not norm_alias:
+                continue
+            if client_cat == norm_alias:
+                cat_score = max(cat_score, 3)
+            elif norm_alias in client_cat or client_cat in norm_alias:
+                cat_score = max(cat_score, 2)
+            else:
+                alias_tokens = set(norm_alias.split())
+                if alias_tokens and alias_tokens.issubset(client_tokens):
+                    cat_score = max(cat_score, 1)
+
+        if cat_score == 0:
+            continue
+
+        total_score = cat_score * 10 + (5 if domain_matched else 0)
+        if total_score > best_score:
+            best_score = total_score
+            best_match = bench
+
+    return best_match
 
 
 class OrchestratorConfig(BaseModel):
@@ -281,7 +433,8 @@ class LLMConfig(BaseModel):
     """OpenAI API settings for Layer 2 rule synthesis & Phase 2 analysis (loaded from .env)."""
 
     api_key: str | None = None
-    model: str = "gpt-5.6-luna"
+    model: str = "gpt-6-luna"
+    brain_model: str | None = None
     phase2_model: str | None = None
     reasoning_effort: str = "medium"
     base_url: str = "https://api.openai.com/v1"
@@ -295,10 +448,18 @@ class LLMConfig(BaseModel):
             self.api_key = raw_key or None
         else:
             self.api_key = self.api_key.strip() or None
-        if self.model == "gpt-5.6-luna":
+        explicit_model = "model" in self.model_fields_set
+        if self.model == "gpt-6-luna":
             env_model = (os.environ.get("OPENAI_MODEL") or "").strip()
             if env_model:
                 self.model = env_model
+        if self.brain_model is None:
+            if explicit_model:
+                # Preserve explicit single-model overrides when callers construct LLMConfig(model=...)
+                self.brain_model = self.model
+            else:
+                env_brain = (os.environ.get("OPENAI_BRAIN_MODEL") or "").strip()
+                self.brain_model = env_brain or "gpt-6.2-sol"
         if self.phase2_model is None:
             env_p2 = (os.environ.get("PHASE2_MODEL") or "").strip()
             if env_p2:
@@ -323,6 +484,10 @@ class LLMConfig(BaseModel):
     @property
     def effective_phase2_model(self) -> str:
         return self.phase2_model or self.model
+
+    @property
+    def effective_brain_model(self) -> str:
+        return (self.brain_model or self.effective_phase2_model).strip()
 
 
 class RunContext:
@@ -422,6 +587,18 @@ class RunContext:
     @property
     def cost_report_md_path(self) -> Path:
         return self.run_dir / "cost_report.md"
+
+    @property
+    def competitor_audit_json_path(self) -> Path:
+        return self.run_dir / "competitor_filter_audit.json"
+
+    @property
+    def competitor_audit_md_path(self) -> Path:
+        return self.run_dir / "competitor_filter_audit.md"
+
+    @property
+    def competitor_audit_csv_path(self) -> Path:
+        return self.run_dir / "competitor_filter_audit.csv"
 
     def find_retailer_logo(self) -> Path | None:
         """Return the cached retailer logo file inside the run workspace if present."""

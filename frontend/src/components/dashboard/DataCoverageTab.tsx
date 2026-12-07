@@ -124,7 +124,7 @@ export const DataCoverageTab: React.FC<DataCoverageTabProps> = ({
             </h4>
             <div className="mt-0.5 text-[12.5px] text-[#4a5b6d]">
               {enrichedCnt} enriched
-              {pendingCnt > 0 ? ` · ${pendingCnt} need brand approval` : ''} &middot; select a
+              {pendingCnt > 0 ? ` · ${pendingCnt} need review` : ''} &middot; select a
               product to open its detail
             </div>
           </div>
@@ -287,7 +287,7 @@ export const DataCoverageTab: React.FC<DataCoverageTabProps> = ({
                     </td>
                     <td className="px-2.5 py-2.5 text-[#4b5563]">
                       {openAttrs.length > 0
-                        ? `${openAttrs.map((a) => a.name.toLowerCase()).join(', ')} (need brand approval)`
+                        ? `${openAttrs.map((a) => a.name.toLowerCase()).join(', ')} (need review)`
                         : '—'}
                     </td>
                   </tr>

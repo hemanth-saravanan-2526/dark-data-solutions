@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import type { AttributeSpec, DashboardDataset } from '../../types';
+import type { AttributeSpec, CompetitorAttributeScore, DashboardDataset } from '../../types';
 import { pct } from './dashboardHelpers';
 
 interface ExecutiveSummaryTabProps {
@@ -24,7 +24,22 @@ const VALUE_RAMP: Array<[string, string]> = [
 ];
 
 export const ExecutiveSummaryTab: React.FC<ExecutiveSummaryTabProps> = ({ dataset }) => {
-  const { meta, schema, products, queries, key_findings, summary_metrics: sm } = dataset;
+  const { meta, schema, products, queries, key_findings, summary_metrics: sm, competitor_benchmark } = dataset;
+
+  const competitorByAttr = useMemo(() => {
+    const map = new Map<string, CompetitorAttributeScore>();
+    if (!competitor_benchmark?.attributes) return map;
+    for (const item of competitor_benchmark.attributes) {
+      map.set(item.attribute, item);
+      map.set(item.attribute.toLowerCase(), item);
+    }
+    return map;
+  }, [competitor_benchmark]);
+
+  const hasCompetitors = Boolean(
+    competitor_benchmark && competitor_benchmark.attributes && competitor_benchmark.attributes.length > 0
+  );
+  const tableColSpan = hasCompetitors ? 4 : 3;
 
   const allOrderedAttrs = useMemo(
     () => [...schema.decision_attrs, ...schema.filter_attrs],
@@ -156,7 +171,7 @@ export const ExecutiveSummaryTab: React.FC<ExecutiveSummaryTabProps> = ({ datase
     if (pendingCount > 0) {
       aTiles.push({
         count: pendingCount,
-        label: 'Need brand approval',
+        label: 'Needs review',
         bg: '#ffffff',
         fg: '#4a5b6d',
         dashed: true,
@@ -235,7 +250,7 @@ export const ExecutiveSummaryTab: React.FC<ExecutiveSummaryTabProps> = ({ datase
           </div>
           <div className="mt-1.5 text-[12.5px] text-[#4a5b6d]">
             {kpi2
-              ? `${kpi2.dark_data_on_page} in page text only · ${kpi2.need_brand_approval} need brand approval`
+              ? `${kpi2.dark_data_on_page} in page text only · ${kpi2.need_brand_approval} need review`
               : 'No attribute data'}
           </div>
         </div>
@@ -288,7 +303,12 @@ export const ExecutiveSummaryTab: React.FC<ExecutiveSummaryTabProps> = ({ datase
             <table className="w-full border-collapse text-[13px]">
               <thead>
                 <tr className="border-b border-[#e5e5e5] text-[11px] font-semibold uppercase tracking-[0.05em] text-[#4a5b6d]">
-                  <th className="w-[180px] px-2.5 py-2 text-left">Attribute</th>
+                  <th className={`${hasCompetitors ? 'w-[145px]' : 'w-[180px]'} px-2.5 py-2 text-left`}>
+                    Attribute
+                  </th>
+                  {hasCompetitors && (
+                    <th className="w-[115px] px-2.5 py-2 text-left">Competitors</th>
+                  )}
                   <th className="px-2.5 py-2 text-left">Today</th>
                   <th className="px-2.5 py-2 text-left">After enrichment</th>
                 </tr>
@@ -296,7 +316,7 @@ export const ExecutiveSummaryTab: React.FC<ExecutiveSummaryTabProps> = ({ datase
               <tbody>
                 <tr>
                   <td
-                    colSpan={3}
+                    colSpan={tableColSpan}
                     className="px-2.5 pt-3 pb-1 text-[11px] font-bold uppercase tracking-[0.05em] text-[#d36500]"
                   >
                     Attributes shoppers choose on
@@ -307,6 +327,11 @@ export const ExecutiveSummaryTab: React.FC<ExecutiveSummaryTabProps> = ({ datase
                   const tPct = row?.today_pct ?? 0;
                   const aPct = row?.after_pct ?? 0;
                   const isSel = selectedSpec?.name === spec.name;
+                  const compScore =
+                    competitorByAttr.get(spec.name) || competitorByAttr.get(spec.name.toLowerCase());
+                  const totalSlots = Math.max(competitor_benchmark?.competitor_count || 5, 1);
+                  const checkedCount = compScore ? Math.min(Math.max(compScore.checked, 0), totalSlots) : 0;
+                  const yesCount = compScore ? Math.min(Math.max(compScore.yes, 0), checkedCount) : 0;
                   return (
                     <tr
                       key={spec.name}
@@ -324,6 +349,33 @@ export const ExecutiveSummaryTab: React.FC<ExecutiveSummaryTabProps> = ({ datase
                       >
                         {spec.label || spec.name}
                       </td>
+                      {hasCompetitors && (
+                        <td className="px-2.5 py-2.5">
+                          {compScore ? (
+                            <div
+                              className="flex items-center gap-[5px]"
+                              aria-label={`${yesCount} of ${checkedCount} checked competitors offer ${spec.label || spec.name} filter`}
+                            >
+                              {Array.from({ length: totalSlots }).map((_, dotIdx) => {
+                                let dotClass = 'border border-dashed border-[#cbd5e1] bg-transparent';
+                                if (dotIdx < yesCount) {
+                                  dotClass = 'bg-[#ff7a00]';
+                                } else if (dotIdx < checkedCount) {
+                                  dotClass = 'bg-[#e5e7eb]';
+                                }
+                                return (
+                                  <span
+                                    key={dotIdx}
+                                    className={`inline-block h-[10px] w-[10px] shrink-0 rounded-full ${dotClass}`}
+                                  />
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <span className="text-[#6b7280]">&mdash;</span>
+                          )}
+                        </td>
+                      )}
                       <td className="px-2.5 py-2.5">
                         <div className="flex items-center gap-2">
                           <div className="h-[14px] flex-1 overflow-hidden rounded-[2px] bg-[#f2f3f5]">
@@ -358,7 +410,7 @@ export const ExecutiveSummaryTab: React.FC<ExecutiveSummaryTabProps> = ({ datase
                   <>
                     <tr>
                       <td
-                        colSpan={3}
+                        colSpan={tableColSpan}
                         className="px-2.5 pt-4 pb-1 text-[11px] font-bold uppercase tracking-[0.05em] text-[#4a5b6d]"
                       >
                         Shopper filters on {meta.domain} today
@@ -386,6 +438,9 @@ export const ExecutiveSummaryTab: React.FC<ExecutiveSummaryTabProps> = ({ datase
                           >
                             {spec.label || spec.name}
                           </td>
+                          {hasCompetitors && (
+                            <td className="px-2.5 py-2.5 text-[#6b7280]">&mdash;</td>
+                          )}
                           <td className="px-2.5 py-2.5">
                             <div className="flex items-center gap-2">
                               <div className="h-[14px] flex-1 overflow-hidden rounded-[2px] bg-[#f2f3f5]">
@@ -420,6 +475,30 @@ export const ExecutiveSummaryTab: React.FC<ExecutiveSummaryTabProps> = ({ datase
               </tbody>
             </table>
           </div>
+          {hasCompetitors && competitor_benchmark && (
+            <div className="mt-3 border-t border-[#f0f0f0] pt-2.5">
+              <p className="text-[12px] text-[#4a5b6d]">
+                Competitors: {competitor_benchmark.competitor_count} {competitor_benchmark.market} retailers selling{' '}
+                {competitor_benchmark.category_label}, filters checked on {competitor_benchmark.checked_date}.
+              </p>
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-[#4a5b6d]">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="inline-block h-[9px] w-[9px] rounded-full bg-[#ff7a00]" />
+                  <span>Filter available on competitor website</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="inline-block h-[9px] w-[9px] rounded-full bg-[#e5e7eb]" />
+                  <span>Not in competitor filters</span>
+                </span>
+                {competitor_benchmark.checked_count < competitor_benchmark.competitor_count && (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="inline-block h-[9px] w-[9px] rounded-full border border-dashed border-[#cbd5e1] bg-transparent" />
+                    <span>Not checked</span>
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Right Stack: Selected Attribute Tile Breakdown + Key Findings */}
