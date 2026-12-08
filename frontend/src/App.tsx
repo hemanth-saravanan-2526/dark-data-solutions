@@ -80,19 +80,32 @@ export const App: React.FC = () => {
   // Poll active multi-agent job cleanly
   useEffect(() => {
     if (view !== 'running' || !activeJob) return;
-    if (activeJob.status === 'completed' || activeJob.status === 'failed') return;
+    if (activeJob.status === 'completed' || activeJob.status === 'failed' || activeJob.team_followup) {
+      return;
+    }
 
+    let consecutiveErrors = 0;
     const timer = window.setInterval(async () => {
       try {
         const next = await pollJob(activeJob.job_id);
+        consecutiveErrors = 0;
         setActiveJob(next);
         if (next.status === 'completed') {
           window.clearInterval(timer);
           await refreshDashboards();
           await openDashboard(next.run_id);
         }
-      } catch {
-        // Retry on next interval
+      } catch (err) {
+        consecutiveErrors += 1;
+        const isNotFound = err instanceof Error && /not found|404/i.test(err.message);
+        if (isNotFound || consecutiveErrors >= 5) {
+          window.clearInterval(timer);
+          setActiveJob((prev) =>
+            prev
+              ? { ...prev, status: 'failed', team_followup: true, error: null }
+              : prev
+          );
+        }
       }
     }, 1500);
 

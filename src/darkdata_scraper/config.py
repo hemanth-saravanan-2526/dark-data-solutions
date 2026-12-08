@@ -6,7 +6,7 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 import yaml
@@ -222,7 +222,8 @@ class AppPipelineConfig(BaseModel):
     base_rules_pack: str = "default_pdp_rules.yaml"
     always_synthesize_rules: bool = True
     generate_backend_workbooks: bool = True
-    enable_competitor_check: bool = True
+    enable_competitor_check: bool = False
+    competitor_fallback_mode: Literal["llm_only", "off"] = "llm_only"
     competitor_discovery_mode: str = "auto"
     competitor_target_count: int = 5
     competitor_max_candidates: int = 15
@@ -231,14 +232,26 @@ class AppPipelineConfig(BaseModel):
 
 
 def load_app_config(config_path: Path | None = None) -> AppPipelineConfig:
-    """Load central backend settings from configs/app_config.yaml."""
+    """Load central backend settings from configs/app_config.yaml with .env overrides."""
+    load_local_env()
     path = config_path or DEFAULT_APP_CONFIG_PATH
     if not path.exists():
-        return AppPipelineConfig()
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    if isinstance(data, dict) and isinstance(data.get("pipeline"), dict):
-        data = data["pipeline"]
-    return AppPipelineConfig.model_validate(data)
+        cfg = AppPipelineConfig()
+    else:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        if isinstance(data, dict) and isinstance(data.get("pipeline"), dict):
+            data = data["pipeline"]
+        cfg = AppPipelineConfig.model_validate(data)
+    cfg.enable_competitor_check = _env_bool(
+        "ENABLE_COMPETITOR_CHECK",
+        cfg.enable_competitor_check,
+    )
+    raw_fallback = (os.environ.get("COMPETITOR_FALLBACK_MODE") or "").strip().lower()
+    if raw_fallback == "llm_only":
+        cfg.competitor_fallback_mode = "llm_only"
+    elif raw_fallback == "off":
+        cfg.competitor_fallback_mode = "off"
+    return cfg
 
 
 class CompetitorEntry(BaseModel):
@@ -599,6 +612,10 @@ class RunContext:
     @property
     def competitor_audit_csv_path(self) -> Path:
         return self.run_dir / "competitor_filter_audit.csv"
+
+    @property
+    def followup_request_path(self) -> Path:
+        return self.run_dir / "followup_request.json"
 
     def find_retailer_logo(self) -> Path | None:
         """Return the cached retailer logo file inside the run workspace if present."""

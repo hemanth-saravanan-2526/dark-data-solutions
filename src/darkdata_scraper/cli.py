@@ -474,10 +474,10 @@ def rerender_dashboards(
 @app.command("competitor-check")
 def competitor_check(
     run_dir: Path = typer.Option(..., "--run-dir", help="Completed Phase 2 run directory containing dashboard_data.json"),
-    mode: Literal["live", "direct"] = typer.Option(
+    mode: Literal["live", "direct", "llm-only"] = typer.Option(
         "live",
         "--mode",
-        help="Competitor fetcher mode: live (Orchestrator API) or direct (requests.Session)",
+        help="Competitor check mode: live (Orchestrator), direct (requests.Session), or llm-only (single gpt-6-luna estimate)",
     ),
     competitors_file: Optional[Path] = typer.Option(
         None,
@@ -494,6 +494,7 @@ def competitor_check(
     from darkdata_scraper.phase2.competitor_checker import (
         run_automated_competitor_filter_check,
         run_competitor_filter_check,
+        run_llm_only_competitor_filter_check,
     )
     from darkdata_scraper.phase2.dashboard_renderer import render_dashboard_html
     from darkdata_scraper.phase2.llm_client import Phase2LLMClient
@@ -510,48 +511,62 @@ def competitor_check(
     app_cfg = load_app_config()
     tracker = RunCostTracker(run_ctx)
     llm_client = Phase2LLMClient(LLMConfig(), cost_tracker=tracker)
-    fetcher: ListingPageFetcher = (
-        OrchestratorListingFetcher(OrchestratorClient(OrchestratorConfig()), run_id=f"{run_ctx.run_id}-comp")
-        if mode == "live"
-        else DirectHttpFetcher(timeout=25.0)
-    )
 
-    if competitors_file is not None:
-        registry = load_competitors_registry(competitors_file)
-        benchmark = resolve_competitor_benchmark(
-            registry,
-            domain=dataset.schema_info.domain,
-            category_name=dataset.schema_info.category_name,
-            input_url=dataset.meta.input_url,
-        )
-        if benchmark is None:
-            console.print(
-                f"[yellow]No matching 5-competitor benchmark found for {dataset.schema_info.domain} · "
-                f"{dataset.schema_info.category_name} in {competitors_file}[/yellow]"
-            )
-            raise typer.Exit(code=1)
-        summary = run_competitor_filter_check(
-            run_ctx=run_ctx,
-            schema=dataset.schema_info,
-            benchmark=benchmark,
-            llm_client=llm_client,
-            fetcher=fetcher,
-            on_event=lambda msg: console.print(f"[cyan][competitors][/cyan] {msg}"),
-        )
-    else:
-        summary = run_automated_competitor_filter_check(
+    if mode == "llm-only" and competitors_file is None:
+        summary = run_llm_only_competitor_filter_check(
             run_ctx=run_ctx,
             schema=dataset.schema_info,
             input_url=dataset.meta.input_url,
             llm_client=llm_client,
-            fetcher=fetcher,
             target_count=app_cfg.competitor_target_count,
-            max_candidates=app_cfg.competitor_max_candidates,
             on_event=lambda msg: console.print(f"[cyan][competitors][/cyan] {msg}"),
         )
         if summary is None:
-            console.print("[bold red]Automated competitor discovery did not return a valid benchmark.[/bold red]")
+            console.print("[bold red]LLM-only competitor check did not return a valid benchmark.[/bold red]")
             raise typer.Exit(code=1)
+    else:
+        fetcher: ListingPageFetcher = (
+            OrchestratorListingFetcher(OrchestratorClient(OrchestratorConfig()), run_id=f"{run_ctx.run_id}-comp")
+            if mode == "live"
+            else DirectHttpFetcher(timeout=25.0)
+        )
+
+        if competitors_file is not None:
+            registry = load_competitors_registry(competitors_file)
+            benchmark = resolve_competitor_benchmark(
+                registry,
+                domain=dataset.schema_info.domain,
+                category_name=dataset.schema_info.category_name,
+                input_url=dataset.meta.input_url,
+            )
+            if benchmark is None:
+                console.print(
+                    f"[yellow]No matching 5-competitor benchmark found for {dataset.schema_info.domain} · "
+                    f"{dataset.schema_info.category_name} in {competitors_file}[/yellow]"
+                )
+                raise typer.Exit(code=1)
+            summary = run_competitor_filter_check(
+                run_ctx=run_ctx,
+                schema=dataset.schema_info,
+                benchmark=benchmark,
+                llm_client=llm_client,
+                fetcher=fetcher,
+                on_event=lambda msg: console.print(f"[cyan][competitors][/cyan] {msg}"),
+            )
+        else:
+            summary = run_automated_competitor_filter_check(
+                run_ctx=run_ctx,
+                schema=dataset.schema_info,
+                input_url=dataset.meta.input_url,
+                llm_client=llm_client,
+                fetcher=fetcher,
+                target_count=app_cfg.competitor_target_count,
+                max_candidates=app_cfg.competitor_max_candidates,
+                on_event=lambda msg: console.print(f"[cyan][competitors][/cyan] {msg}"),
+            )
+            if summary is None:
+                console.print("[bold red]Automated competitor discovery did not return a valid benchmark.[/bold red]")
+                raise typer.Exit(code=1)
 
     tracker.write_reports(run_status="completed", sample_size=dataset.meta.sample_size)
 

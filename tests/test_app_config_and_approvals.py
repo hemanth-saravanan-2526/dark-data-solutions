@@ -31,7 +31,9 @@ from darkdata_scraper.phase2.metrics import compute_summary_metrics
 from darkdata_scraper.web.server import STATIC_DIST_DIR, WebApp
 
 
-def test_app_config_yaml_loads_backend_defaults():
+def test_app_config_yaml_loads_backend_defaults(monkeypatch):
+    monkeypatch.delenv("ENABLE_COMPETITOR_CHECK", raising=False)
+    monkeypatch.delenv("COMPETITOR_FALLBACK_MODE", raising=False)
     cfg = load_app_config()
     assert cfg.fetch_mode == "live"
     assert cfg.search_audit_mode == "live"
@@ -39,6 +41,20 @@ def test_app_config_yaml_loads_backend_defaults():
     assert cfg.base_rules_pack == "default_pdp_rules.yaml"
     assert cfg.always_synthesize_rules is True
     assert cfg.generate_backend_workbooks is True
+    assert cfg.enable_competitor_check is False
+    assert cfg.competitor_fallback_mode == "llm_only"
+
+    monkeypatch.setenv("ENABLE_COMPETITOR_CHECK", "true")
+    monkeypatch.setenv("COMPETITOR_FALLBACK_MODE", "off")
+    cfg_enabled = load_app_config()
+    assert cfg_enabled.enable_competitor_check is True
+    assert cfg_enabled.competitor_fallback_mode == "off"
+
+    monkeypatch.setenv("ENABLE_COMPETITOR_CHECK", "false")
+    monkeypatch.setenv("COMPETITOR_FALLBACK_MODE", "llm_only")
+    cfg_disabled = load_app_config()
+    assert cfg_disabled.enable_competitor_check is False
+    assert cfg_disabled.competitor_fallback_mode == "llm_only"
 
 
 def test_orchestrator_config_reads_env_vars(tmp_path: Path, monkeypatch):
@@ -235,7 +251,7 @@ def test_apply_brand_approvals_updates_metrics_and_search_visibility(tmp_path: P
     assert updated.approvals_history[0].approved_value == "Waterproof"
 
 
-def test_web_app_serves_react_bundle_dashboards_and_approvals(tmp_path: Path):
+def test_web_app_serves_react_bundle_dashboards_and_approvals(tmp_path: Path, monkeypatch):
     runs_root = tmp_path / "runs"
     ctx = RunContext(run_id="demo-store-01", runs_root=runs_root)
     ctx.ensure_dirs()
@@ -296,6 +312,7 @@ def test_web_app_serves_react_bundle_dashboards_and_approvals(tmp_path: Path):
     assert "api_key" not in health["orchestrator"]
 
     # 5. Unified /api/analyze-url validation + background job startup
+    monkeypatch.setenv("OPENAI_API_KEY", "")
     st_bad, _, _, _ = app.handle_post("/api/analyze-url", json.dumps({"url": "not-a-url"}).encode("utf-8"))
     assert st_bad == 400
 
@@ -307,7 +324,13 @@ def test_web_app_serves_react_bundle_dashboards_and_approvals(tmp_path: Path):
     job = json.loads(job_body)
     assert job["kind"] == "full"
     assert len(job["agents"]) == 6
-    time.sleep(0.1)
+    # Wait for the mock worker to settle so its thread does not leak into later @responses.activate tests
+    for _ in range(60):
+        st_j, _, j_body, _ = app.handle_get(f"/api/jobs/{job['job_id']}")
+        assert st_j == 200
+        if json.loads(j_body)["status"] in {"completed", "failed"}:
+            break
+        time.sleep(0.05)
 
 
 def test_job_manager_streams_live_logs_to_stdout_and_file(tmp_path: Path, capsys):
@@ -337,3 +360,61 @@ def test_job_manager_streams_live_logs_to_stdout_and_file(tmp_path: Path, capsys
     content = log_file.read_text(encoding="utf-8")
     assert "Scanning page 1 -> 24 products" in content
     assert "Warning sample check" in content
+
+
+def test_full_pipeline_failure_sanitizes_job_and_records_backend_followup(tmp_path: Path, monkeypatch):
+    runs_root = tmp_path / "runs"
+    fixtures = Path(__file__).parent / "fixtures"
+    app = WebApp(runs_root=runs_root, fixtures_dir=fixtures)
+
+    target_url = "https://www.bloomingdales.com/shop/womens-apparel/sweaters?id=12374"
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError(
+            f"Failed to fetch initial listing page {target_url}: proxy gateway answered HTTP 502 (machines tried: MOB-PERLZ-LP718)"
+        )
+
+    monkeypatch.setattr("darkdata_scraper.web.job_manager.discover_pdp_links", _boom)
+
+    st, _, body, _ = app.handle_post(
+        "/api/analyze-url",
+        json.dumps({"url": target_url, "mode": "mock", "run_id": "followup-test-01"}).encode("utf-8"),
+    )
+    assert st == 202
+    job_id = json.loads(body)["job_id"]
+
+    job_data = None
+    for _ in range(40):
+        st_get, _, jbody, _ = app.handle_get(f"/api/jobs/{job_id}")
+        assert st_get == 200
+        job_data = json.loads(jbody)
+        if job_data["status"] in {"completed", "failed"}:
+            break
+        time.sleep(0.05)
+
+    assert job_data is not None
+    assert job_data["status"] == "failed"
+    assert job_data["team_followup"] is True
+    assert job_data["error"] is None
+    serialized = json.dumps(job_data)
+    for leaked in ("502", "proxy", "MOB-PERLZ-LP718", "Failed to fetch"):
+        assert leaked not in serialized
+
+    followup_path = runs_root / "followup-test-01" / "followup_request.json"
+    queue_path = runs_root / "manual_followup_requests.jsonl"
+    assert followup_path.exists()
+    assert queue_path.exists()
+
+    followup = json.loads(followup_path.read_text(encoding="utf-8"))
+    assert followup["input_url"] == target_url
+    assert followup["run_id"] == "followup-test-01"
+    assert followup["stopped_at_stage"] == "discover"
+    assert "HTTP 502" in followup["internal_reason"]
+
+    queue_rows = [json.loads(line) for line in queue_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(queue_rows) == 1
+    assert queue_rows[0]["input_url"] == target_url
+
+    # Backend follow-up file must NEVER be downloadable via the Web API
+    st_dl, _, _, _ = app.handle_get("/api/runs/followup-test-01/download/followup_request.json")
+    assert st_dl == 400

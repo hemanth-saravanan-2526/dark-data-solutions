@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import threading
 import uuid
@@ -90,6 +91,7 @@ class ScrapeJobState(BaseModel):
     fetch_done: int = 0
     fetch_total: int = 0
     logs: list[JobLogEntry] = Field(default_factory=list)
+    team_followup: bool = False
     error: str | None = None
     created_at: str = Field(default_factory=_utc_now)
     updated_at: str = Field(default_factory=_utc_now)
@@ -172,24 +174,16 @@ class JobManager:
             job = self._jobs.get(job_id)
             return job.model_copy(deep=True) if job else None
 
-    def _append_log(
+    def _write_backend_only_log(
         self,
-        job_id: str,
+        run_id: str,
         stage: str,
         message: str,
         level: Literal["info", "warn", "error"] = "info",
+        now_dt: datetime | None = None,
     ) -> None:
-        now_dt = datetime.now(timezone.utc)
-        now_iso = now_dt.isoformat()
-        with self._lock:
-            job = self._jobs.get(job_id)
-            if job is None:
-                return
-            run_id = job.run_id
-            job.logs.append(JobLogEntry(ts=now_iso, stage=stage, level=level, message=message))
-            job.updated_at = now_iso
-
-        stamp = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+        dt = now_dt or datetime.now(timezone.utc)
+        stamp = dt.strftime("%Y-%m-%d %H:%M:%S")
         line = f"[{stamp} UTC] [{run_id}] [{stage}] [{level.upper()}] {message}"
         with self._io_lock:
             try:
@@ -209,6 +203,63 @@ class JobManager:
                     fh.write(line + "\n")
             except Exception:
                 pass
+
+    def _record_manual_followup(
+        self,
+        job: ScrapeJobState,
+        run_ctx: RunContext,
+        *,
+        stage: str,
+        agent_id: str,
+        internal_reason: str,
+    ) -> None:
+        payload = {
+            "timestamp": _utc_now(),
+            "run_id": run_ctx.run_id,
+            "job_id": job.job_id,
+            "input_url": job.url,
+            "domain": str(job.retailer_preview.get("domain") or ""),
+            "retailer_name": str(job.retailer_preview.get("retailer_name") or ""),
+            "stopped_at_stage": stage,
+            "stopped_at_agent": agent_id,
+            "overall_progress_pct": job.overall_progress_pct,
+            "internal_reason": internal_reason,
+            "status": "pending_team_followup",
+        }
+        line = json.dumps(payload, ensure_ascii=False)
+        pretty = json.dumps(payload, indent=2, ensure_ascii=False)
+        with self._io_lock:
+            try:
+                run_ctx.run_dir.mkdir(parents=True, exist_ok=True)
+                run_ctx.followup_request_path.write_text(pretty, encoding="utf-8")
+            except Exception:
+                pass
+            try:
+                self.runs_root.mkdir(parents=True, exist_ok=True)
+                queue_path = self.runs_root / "manual_followup_requests.jsonl"
+                with queue_path.open("a", encoding="utf-8") as fh:
+                    fh.write(line + "\n")
+            except Exception:
+                pass
+
+    def _append_log(
+        self,
+        job_id: str,
+        stage: str,
+        message: str,
+        level: Literal["info", "warn", "error"] = "info",
+    ) -> None:
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return
+            run_id = job.run_id
+            job.logs.append(JobLogEntry(ts=now_iso, stage=stage, level=level, message=message))
+            job.updated_at = now_iso
+
+        self._write_backend_only_log(run_id, stage, message, level=level, now_dt=now_dt)
 
     def _update_job(self, job_id: str, **kwargs: Any) -> None:
         with self._lock:
@@ -550,13 +601,15 @@ class JobManager:
         self._set_stage(job_id, "analyze", "running")
         self._append_log(job_id, "phase2", f"Starting Phase 2 analysis for {run_ctx.run_id} (search_mode={search_mode})")
         cost_tracker = RunCostTracker(run_ctx)
+        app_cfg = load_app_config()
         try:
+            competitor_enabled = bool(app_cfg.enable_competitor_check) and (search_mode != "simulated")
             comp_fetcher = (
                 OrchestratorListingFetcher(
                     OrchestratorClient(OrchestratorConfig()),
                     run_id=f"{run_ctx.run_id}-comp",
                 )
-                if search_mode != "simulated"
+                if competitor_enabled
                 else None
             )
             dataset = run_phase2_analysis(
@@ -565,7 +618,8 @@ class JobManager:
                 generate_workbooks=generate_workbooks,
                 cost_tracker=cost_tracker,
                 competitor_fetcher=comp_fetcher,
-                enable_competitor_check=(search_mode != "simulated"),
+                enable_competitor_check=competitor_enabled,
+                competitor_fallback_mode="off" if search_mode == "simulated" else app_cfg.competitor_fallback_mode,
                 on_event=lambda msg: self._append_log(job_id, "phase2", msg),
             )
             self._append_log(
@@ -972,12 +1026,13 @@ class JobManager:
                 if job.mode == "mock"
                 else app_cfg.search_audit_mode
             )
+            competitor_enabled = bool(app_cfg.enable_competitor_check) and (job.mode != "mock")
             comp_fetcher = (
                 OrchestratorListingFetcher(
                     OrchestratorClient(orch_cfg),
                     run_id=f"{run_ctx.run_id}-comp",
                 )
-                if job.mode != "mock"
+                if competitor_enabled
                 else None
             )
             dataset = run_phase2_analysis(
@@ -987,7 +1042,8 @@ class JobManager:
                 llm_config=llm_cfg,
                 cost_tracker=cost_tracker,
                 competitor_fetcher=comp_fetcher,
-                enable_competitor_check=(job.mode != "mock"),
+                enable_competitor_check=competitor_enabled,
+                competitor_fallback_mode="off" if job.mode == "mock" else app_cfg.competitor_fallback_mode,
                 on_event=_on_phase2_event,
             )
             sample_size_for_cost = dataset.meta.sample_size
@@ -1040,16 +1096,28 @@ class JobManager:
             err_msg = str(exc)
             snap = self.get_job(job_id) or job
             cur = snap.current_stage
+            self._write_backend_only_log(
+                run_ctx.run_id,
+                cur,
+                f"Full pipeline stopped mid-run (handed off to team): {err_msg}",
+                level="error",
+            )
+            self._record_manual_followup(
+                snap,
+                run_ctx,
+                stage=cur,
+                agent_id=snap.active_agent,
+                internal_reason=err_msg,
+            )
             if cur in snap.stages:
-                self._set_stage(job_id, cur, "failed", {"error": err_msg})
+                self._set_stage(job_id, cur, "failed", {"team_followup": True})
             self._update_agent(
                 job_id,
                 snap.active_agent,
                 status="failed",
-                detail_text=err_msg,
+                detail_text="",
             )
-            self._append_log(job_id, cur, f"Full pipeline failed: {err_msg}", level="error")
-            self._update_job(job_id, status="failed", error=err_msg)
+            self._update_job(job_id, status="failed", team_followup=True, error=None, logs=[])
         finally:
             try:
                 cost_tracker.write_reports(

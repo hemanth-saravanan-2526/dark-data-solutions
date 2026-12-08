@@ -293,6 +293,7 @@ export interface ScrapeJobState {
   logs?: JobLogEntry[];
   fetch_done: number;
   fetch_total: number;
+  team_followup?: boolean;
   error: string | null;
   created_at?: string;
   updated_at?: string;

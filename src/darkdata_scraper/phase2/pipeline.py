@@ -25,6 +25,7 @@ from darkdata_scraper.orchestrator.client import OrchestratorClient
 from darkdata_scraper.phase2.competitor_checker import (
     run_automated_competitor_filter_check,
     run_competitor_filter_check,
+    run_llm_only_competitor_filter_check,
 )
 from darkdata_scraper.phase2.dashboard_renderer import render_dashboard_html
 from darkdata_scraper.phase2.llm_client import Phase2LLMClient, call_phase2_json, resolve_brain_model
@@ -138,6 +139,7 @@ def run_phase2_analysis(
     competitors_config_path: Path | None = None,
     competitor_fetcher: ListingPageFetcher | None = None,
     enable_competitor_check: bool | None = None,
+    competitor_fallback_mode: str | None = None,
     on_event: Callable[[str], None] | None = None,
 ) -> DashboardDataset:
     """
@@ -247,6 +249,21 @@ def run_phase2_analysis(
         retailer_logo_url = ensure_retailer_logo_url(run_ctx, input_url=input_url)
 
         competitor_benchmark: CompetitorBenchmarkSummary | None = None
+        auto_comp_enabled = enable_competitor_check is True or (
+            enable_competitor_check is None
+            and app_cfg.enable_competitor_check
+            and (competitor_fetcher is not None or effective_search_mode != "simulated")
+        )
+        effective_fallback_mode = (
+            competitor_fallback_mode
+            if competitor_fallback_mode is not None
+            else app_cfg.competitor_fallback_mode
+        ).strip().lower()
+        llm_fallback_enabled = (
+            not auto_comp_enabled
+            and effective_fallback_mode == "llm_only"
+            and (competitor_fallback_mode == "llm_only" or effective_search_mode != "simulated")
+        )
         if competitors_config_path is not None and enable_competitor_check is not False:
             registry = load_competitors_registry(competitors_config_path)
             matched_bench = resolve_competitor_benchmark(
@@ -268,11 +285,7 @@ def run_phase2_analysis(
                     fetcher=competitor_fetcher,
                     on_event=_emit,
                 )
-        elif enable_competitor_check is not False and app_cfg.enable_competitor_check and (
-            enable_competitor_check is True
-            or competitor_fetcher is not None
-            or effective_search_mode != "simulated"
-        ):
+        elif auto_comp_enabled:
             try:
                 _emit(f"Discovering & verifying {app_cfg.competitor_target_count} real competitors for {schema.domain}...")
                 active_comp_fetcher = competitor_fetcher or OrchestratorListingFetcher(
@@ -296,6 +309,23 @@ def run_phase2_analysis(
                     )
             except Exception as comp_exc:
                 _emit(f"Competitor filter check skipped safely: {comp_exc}")
+        elif llm_fallback_enabled:
+            try:
+                competitor_benchmark = run_llm_only_competitor_filter_check(
+                    run_ctx=run_ctx,
+                    schema=schema,
+                    input_url=input_url,
+                    llm_client=llm_client,
+                    target_count=app_cfg.competitor_target_count,
+                    on_event=_emit,
+                )
+                if competitor_benchmark is not None:
+                    _emit(
+                        f"Competitor benchmark ready: {competitor_benchmark.checked_count} of "
+                        f"{competitor_benchmark.competitor_count} checked"
+                    )
+            except Exception as comp_exc:
+                _emit(f"Competitor benchmark skipped safely: {comp_exc}")
 
         brain_model = cfg.effective_brain_model
         bulk_model = cfg.effective_phase2_model

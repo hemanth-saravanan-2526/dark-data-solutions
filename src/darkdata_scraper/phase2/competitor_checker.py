@@ -121,6 +121,39 @@ _COMPETITOR_DISCOVERY_JSON_SCHEMA: dict[str, Any] = {
 }
 
 
+_COMPETITOR_LLM_ONLY_SYSTEM_PROMPT = """You are an e-commerce merchandising analyst benchmarking competitor category filters.
+
+Given an audited client retailer (`retailer_name`, `domain`, `input_url`, `category_name`, `currency_code`, `target_count`) and `decision_attributes` (`[{name, label, allowed_values}]`):
+1. Identify the client's short country/market label (e.g. "UK", "US", "Canada", "Germany") from `domain`, `input_url`, and `currency_code`.
+2. Normalize `category_label` into a concise lowercase shopper phrase matching the category & gender (e.g. "women's boots", "men's jackets").
+3. Pick `target_count` REAL, major direct e-commerce competitors operating in that SAME market and selling that SAME product category.
+   - NEVER include the client's own domain or brand name.
+   - Include at most ONE entry per root domain (no duplicates).
+4. For each competitor and EVERY attribute in `decision_attributes`, judge `"Yes"` or `"No"` for whether that competitor typically provides a shopper-facing storefront filter for that attribute on its category listing page.
+   - Reasonable retail filter synonyms count as `"Yes"` (e.g., Weatherproof/Water-resistant -> Waterproof; Lining -> Warm lining; Fit/Width -> Width).
+   - Sort options and free-text search bars do NOT count as filters.
+   - Provide a short `filter_note` (e.g., "Boot height filter" or "Not in filters").
+
+Return ONLY valid JSON matching this exact structure:
+{
+  "market": "<short market label>",
+  "category_label": "<concise lowercase category phrase>",
+  "competitors": [
+    {
+      "name": "<competitor name>",
+      "domain": "<competitor root domain>",
+      "attributes": [
+        {
+          "attribute": "<exact attribute name from decision_attributes>",
+          "status": "Yes" | "No",
+          "filter_note": "<concise note>"
+        }
+      ]
+    }
+  ]
+}"""
+
+
 class CompetitorAuditRow(BaseModel):
     """Single internal working-table row (NEVER included in client deliverables)."""
 
@@ -807,6 +840,178 @@ def run_automated_competitor_filter_check(
         checked_count=selected_count,
         rows=selected_rows,
         skipped_candidates=skipped_candidates,
+        summary=summary,
+    )
+    _write_internal_audit_files(run_ctx, internal_report)
+
+    return summary
+
+
+def run_llm_only_competitor_filter_check(
+    *,
+    run_ctx: RunContext,
+    schema: CategorySchema,
+    input_url: str,
+    llm_client: Any,
+    target_count: int = 5,
+    checked_date: str | None = None,
+    on_event: Callable[[str], None] | None = None,
+) -> CompetitorBenchmarkSummary | None:
+    """
+    Lightweight fallback: identify top competitors and estimate category filter support
+    in a single chat/completions call on the bulk model (gpt-6-luna) with zero scraping
+    or live web searches. Competitor identities remain strictly backend-only.
+    """
+    def _emit(msg: str) -> None:
+        if on_event is not None:
+            on_event(msg)
+
+    decision_attrs = list(schema.decision_attrs)
+    if not decision_attrs:
+        return None
+
+    target_limit = max(1, target_count)
+    client_root = _root_domain(schema.domain or input_url)
+    client_name_norm = re.sub(r"[^a-z0-9]+", "", (schema.retailer_name or "").lower())
+    bulk_model = llm_client.config.effective_phase2_model
+
+    payload = {
+        "retailer_name": schema.retailer_name,
+        "domain": schema.domain,
+        "input_url": input_url,
+        "category_name": schema.category_name,
+        "currency_code": schema.currency_code,
+        "target_count": target_limit,
+        "decision_attributes": [
+            {
+                "name": attr.name,
+                "label": attr.label or attr.name,
+                "allowed_values": attr.allowed_values[:10],
+            }
+            for attr in decision_attrs
+        ],
+    }
+
+    _emit(f"Estimating {target_limit}-competitor filter benchmark via {bulk_model}...")
+    resp = call_phase2_json(
+        llm_client,
+        _COMPETITOR_LLM_ONLY_SYSTEM_PROMPT,
+        payload,
+        step_key="impact_report",
+        operation="competitor_llm_estimate",
+        model_override=bulk_model,
+    )
+
+    market = str(resp.get("market") or "").strip() or _fallback_market_from_context(schema, input_url)
+    category_label = str(resp.get("category_label") or "").strip() or schema.category_name.lower()
+    date_label = checked_date or datetime.now(timezone.utc).strftime("%d %b %Y")
+
+    attr_lookup: dict[str, str] = {}
+    for attr in decision_attrs:
+        attr_lookup[attr.name.lower()] = attr.name
+        if attr.label:
+            attr_lookup[attr.label.lower()] = attr.name
+
+    seen_roots: set[str] = {client_root} if client_root else set()
+    seen_names: set[str] = set()
+    selected_count = 0
+    yes_counts: dict[str, int] = {attr.name: 0 for attr in decision_attrs}
+    audit_rows: list[CompetitorAuditRow] = []
+
+    raw_competitors = resp.get("competitors")
+    if not isinstance(raw_competitors, list):
+        raw_competitors = []
+
+    for item in raw_competitors:
+        if selected_count >= target_limit:
+            break
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        raw_domain = str(item.get("domain") or item.get("url") or "").strip()
+        if not name:
+            continue
+        name_norm = re.sub(r"[^a-z0-9]+", "", name.lower())
+        if client_name_norm and name_norm == client_name_norm:
+            continue
+        root = _root_domain(raw_domain)
+        if root and root in seen_roots:
+            continue
+        if name.lower() in seen_names:
+            continue
+
+        seen_names.add(name.lower())
+        if root:
+            seen_roots.add(root)
+
+        resolved_url = (
+            raw_domain
+            if raw_domain.startswith(("http://", "https://"))
+            else (f"https://{root}" if root else "")
+        )
+
+        per_attr: dict[str, tuple[Literal["Yes", "No"], str]] = {}
+        raw_attrs = item.get("attributes")
+        if isinstance(raw_attrs, list):
+            for entry in raw_attrs:
+                if not isinstance(entry, dict):
+                    continue
+                canonical = attr_lookup.get(str(entry.get("attribute") or "").strip().lower())
+                if not canonical:
+                    continue
+                raw_st = str(entry.get("status") or "").strip().lower()
+                is_yes = raw_st in {"yes", "true", "1"}
+                note = str(entry.get("filter_note") or entry.get("filter_seen") or "").strip()
+                per_attr[canonical] = (
+                    "Yes" if is_yes else "No",
+                    note or ("Estimated in filters" if is_yes else "Not in filters"),
+                )
+
+        selected_count += 1
+        for attr in decision_attrs:
+            status, note = per_attr.get(attr.name, ("No", "Not in filters"))
+            if status == "Yes":
+                yes_counts[attr.name] = yes_counts.get(attr.name, 0) + 1
+            audit_rows.append(
+                CompetitorAuditRow(
+                    competitor=name,
+                    url=resolved_url,
+                    date_checked=date_label,
+                    attribute=attr.name,
+                    status=status,
+                    filter_seen=note,
+                )
+            )
+
+    if selected_count == 0:
+        return None
+
+    summary = CompetitorBenchmarkSummary(
+        competitor_count=target_limit,
+        checked_count=selected_count,
+        market=market,
+        category_label=category_label,
+        checked_date=date_label,
+        attributes=[
+            CompetitorAttributeScore(
+                attribute=attr.name,
+                yes=yes_counts.get(attr.name, 0),
+                checked=selected_count,
+            )
+            for attr in decision_attrs
+        ],
+    )
+
+    internal_report = CompetitorAuditReport(
+        run_id=run_ctx.run_id,
+        discovery_mode="llm_only",
+        market=market,
+        category_label=category_label,
+        date_checked=date_label,
+        competitor_count=target_limit,
+        checked_count=selected_count,
+        rows=audit_rows,
+        skipped_candidates=[],
         summary=summary,
     )
     _write_internal_audit_files(run_ctx, internal_report)

@@ -60,7 +60,7 @@ export function formatStartTime(iso?: string): string | null {
 function footerForStatus(status: StepStatus): string {
   if (status === 'completed') return 'Done';
   if (status === 'running') return 'In progress…';
-  if (status === 'failed') return 'Attention needed';
+  if (status === 'failed') return 'Queued for review';
   return 'Queued';
 }
 
@@ -109,7 +109,7 @@ export function buildProgressSteps(job: ScrapeJobState): {
         ? `${sampledFinal} products selected from ${totalCatalog.toLocaleString()}`
         : `${sampledFinal} products selected`;
   } else if (step1Status === 'failed') {
-    step1Box = scout?.detail_text || 'Unable to inspect category listings';
+    step1Box = 'Queued for team review';
   } else if (step1Status === 'running') {
     const savedMatch = lastLogMatching(logs, /Saved (\d+) eligible PDP URLs/i, 'discover');
     const verifyingMatch = lastLogMatching(logs, /verif|check\s*5e|check 5e|opening pdp/i, 'discover');
@@ -183,10 +183,7 @@ export function buildProgressSteps(job: ScrapeJobState): {
   if (step2Status === 'completed') {
     step2Box = `${extractedPages} product pages read · specs & descriptions captured`;
   } else if (step2Status === 'failed') {
-    step2Box =
-      architect?.status === 'failed'
-        ? architect.detail_text || 'Failed while reading product specifications'
-        : collector?.detail_text || 'Failed while opening product pages';
+    step2Box = 'Queued for team review';
   } else if (step2Status === 'running') {
     if (architect?.status === 'running' || collector?.status === 'completed') {
       const reExtracted = lastLogMatching(logs, /Re-extracted (\d+) products/i, 'extract');
@@ -284,7 +281,7 @@ export function buildProgressSteps(job: ScrapeJobState): {
       step3Box = 'Page facts compared with your filters';
     }
   } else if (step3Status === 'failed') {
-    step3Box = auditor?.detail_text || 'Failed while detecting dark data gaps';
+    step3Box = 'Queued for team review';
   } else if (step3Status === 'running') {
     if (schemaDiscoveredMatch) {
       step3Box = 'Comparing page facts with your filters';
@@ -333,7 +330,7 @@ export function buildProgressSteps(job: ScrapeJobState): {
       step4Box = `${auditedCount} products enriched`;
     }
   } else if (step4Status === 'failed') {
-    step4Box = auditor?.detail_text || 'Failed while enriching product attributes';
+    step4Box = 'Queued for team review';
   } else if (step4Status === 'running' && lastBatchMatch) {
     const batchIdx = Number(lastBatchMatch[1]);
     const totalBatches = Math.max(1, Number(lastBatchMatch[2]));
@@ -373,7 +370,7 @@ export function buildProgressSteps(job: ScrapeJobState): {
   if (step5Status === 'completed') {
     step5Box = queryCount ? `${queryCount} searches tested` : 'Shopper searches tested';
   } else if (step5Status === 'failed') {
-    step5Box = searcher?.detail_text || 'Failed while testing shopper searches';
+    step5Box = 'Queued for team review';
   } else if (step5Status === 'running') {
     if ((searcher?.progress_pct ?? 0) >= 70 && queryCount) {
       step5Box = `Checking results from ${queryCount} searches against product pages`;
@@ -402,7 +399,7 @@ export function buildProgressSteps(job: ScrapeJobState): {
   if (step6Status === 'completed') {
     step6Box = 'Your report is ready · View report →';
   } else if (step6Status === 'failed') {
-    step6Box = composer?.detail_text || 'Failed while building report';
+    step6Box = 'Queued for team review';
   } else if (step6Status === 'running') {
     const exportingMatch = lastLogMatching(logs, /Exporting/i, 'phase2');
     const summaryMatch = lastLogMatching(logs, /Synthesizing executive/i, 'phase2');

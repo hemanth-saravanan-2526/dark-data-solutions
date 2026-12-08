@@ -921,3 +921,448 @@ def test_spa_filter_extraction_and_hybrid_discovery_routing(tmp_path: Path):
     assert hybrid_cfg.effective_phase2_model == "gpt-6-luna"
     client = Phase2LLMClient(hybrid_cfg, cost_tracker=tracker)
     assert client.config.effective_brain_model == "gpt-6.2-sol"
+
+
+def test_competitor_check_skipped_when_disabled_via_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """When ENABLE_COMPETITOR_CHECK=false, run_phase2_analysis incurs zero competitor LLM/web-search cost."""
+    from darkdata_scraper.config import load_app_config
+
+    monkeypatch.setenv("ENABLE_COMPETITOR_CHECK", "false")
+    assert load_app_config().enable_competitor_check is False
+
+    runs_root = tmp_path / "runs"
+    ctx = RunContext(run_id="run-no-comp-01", runs_root=runs_root)
+    ctx.ensure_dirs()
+    ctx.extracted_jsonl_path.write_text(
+        json.dumps(
+            {
+                "product_n": 1,
+                "url": "https://shop.example.com/p/boot-1",
+                "title": "Waterproof Leather Boot",
+                "brand": "TrailCo",
+                "price": "120.00",
+                "currency": "GBP",
+                "description": "Waterproof leather Chelsea boot with grippy rubber sole.",
+                "bullets": ["Waterproof"],
+                "kv_pairs": ["Upper: Leather"],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    ctx.listing_filters_path.write_text(
+        json.dumps([{"name": "Brand", "values": ["TrailCo"]}, {"name": "Colour", "values": ["Black"]}]),
+        encoding="utf-8",
+    )
+
+    schema_reply = {
+        "retailer_name": "Shop Example",
+        "domain": "shop.example.com",
+        "category_name": "Women's Boots",
+        "currency_code": "GBP",
+        "currency_symbol": "£",
+        "filter_attrs": [{"name": "Brand", "label": "Brand", "allowed_values": ["TrailCo"]}],
+        "decision_attrs": [{"name": "Waterproof", "label": "Waterproof", "allowed_values": ["Yes", "No"]}],
+    }
+    enrich_reply = {
+        "products": [
+            {
+                "n": 1,
+                "subtype": "Chelsea Boots",
+                "today": {"Brand": {"st": "filter", "ev": "TrailCo"}, "Waterproof": {"st": "page", "ev": "Waterproof"}},
+                "after": {"Brand": {"v": "TrailCo", "src": "Filter", "conf": 1.0}, "Waterproof": {"v": "Yes", "src": "Description", "conf": 0.95}},
+                "issues": [],
+            }
+        ],
+        "listing_issues": [],
+    }
+    query_gen_reply = {
+        "queries": [
+            {
+                "id": "Q1",
+                "attr": "Waterproof",
+                "q": "waterproof boot",
+                "kind": "Short",
+                "required_criteria": {"Waterproof": ["Yes"]},
+                "reason": "Core feature search",
+            }
+        ]
+    }
+    findings_reply = {"key_findings": ["Waterproof info is buried in description."], "listing_issues": []}
+
+    llm_cfg = LLMConfig(api_key="sk-no-comp-test", model="gpt-6-luna", brain_model="gpt-6.2-sol")
+    tracker = RunCostTracker(ctx)
+
+    called_ops: list[str] = []
+
+    with responses.RequestsMock() as rsps:
+        for reply in (schema_reply, enrich_reply, query_gen_reply, findings_reply):
+            rsps.add(
+                responses.POST,
+                "https://api.openai.com/v1/chat/completions",
+                json={
+                    "model": "gpt-6-luna",
+                    "choices": [{"message": {"content": json.dumps(reply)}}],
+                    "usage": {"prompt_tokens": 200, "completion_tokens": 50},
+                },
+                status=200,
+            )
+
+        dataset = run_phase2_analysis(
+            ctx,
+            search_mode="simulated",
+            generate_workbooks=False,
+            llm_config=llm_cfg,
+            cost_tracker=tracker,
+            competitor_fetcher=_MappingPageFetcher({}),
+            on_event=lambda msg: called_ops.append(msg),
+        )
+
+    assert dataset.competitor_benchmark is None
+    assert not ctx.competitor_audit_json_path.exists()
+    cost_rep = json.loads(ctx.cost_report_json_path.read_text(encoding="utf-8"))
+    assert cost_rep["totals"]["web_search_calls"] == 0
+    assert cost_rep["totals"]["tool_cost_usd"] == 0.0
+    ops = {
+        op["operation"]
+        for step in cost_rep["steps"]
+        for op in step.get("operations", [])
+    } | {call["operation"] for call in cost_rep.get("calls", [])}
+    assert "competitor_discovery" not in ops
+    assert "competitor_filter_check" not in ops
+
+
+def test_llm_only_competitor_fallback_single_luna_call_and_strict_privacy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """
+    When ENABLE_COMPETITOR_CHECK=false and fallback='llm_only', Phase 2 executes ONE gpt-6-luna
+    chat/completions call, incurs $0.00 web_search fees, excludes client/duplicate domains,
+    stores full audit rows backend-only (discovery_mode='llm_only'), and leaks zero competitor
+    names/domains to client dashboards or WebApp APIs.
+    """
+    monkeypatch.setenv("ENABLE_COMPETITOR_CHECK", "false")
+    monkeypatch.setenv("COMPETITOR_FALLBACK_MODE", "llm_only")
+
+    runs_root = tmp_path / "runs"
+    ctx = RunContext(run_id="run-llm-only-comp", runs_root=runs_root)
+    ctx.ensure_dirs()
+    ctx.extracted_jsonl_path.write_text(
+        json.dumps(
+            {
+                "product_n": 1,
+                "url": "https://www.clientretail.co.uk/p/boot-1",
+                "title": "Waterproof Leather Boot",
+                "brand": "ClientRetail",
+                "price": "120.00",
+                "currency": "GBP",
+                "description": "Waterproof leather boot with warm fleece lining.",
+                "bullets": ["Waterproof", "Fleece lining"],
+                "kv_pairs": ["Upper: Leather"],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    ctx.listing_filters_path.write_text(
+        json.dumps([{"name": "Brand", "values": ["ClientRetail"]}, {"name": "Colour", "values": ["Black"]}]),
+        encoding="utf-8",
+    )
+
+    schema_reply = {
+        "retailer_name": "ClientRetail",
+        "domain": "clientretail.co.uk",
+        "category_name": "Women's Boots",
+        "currency_code": "GBP",
+        "currency_symbol": "£",
+        "filter_attrs": [{"name": "Brand", "label": "Brand", "allowed_values": ["ClientRetail"]}],
+        "decision_attrs": [
+            {"name": "Waterproof", "label": "Waterproof", "allowed_values": ["Yes", "No"]},
+            {"name": "Warm lining", "label": "Warm lining", "allowed_values": ["Yes", "No"]},
+        ],
+    }
+    enrich_reply = {
+        "products": [
+            {
+                "n": 1,
+                "subtype": "Chelsea Boots",
+                "today": {
+                    "Brand": {"st": "filter", "ev": "ClientRetail"},
+                    "Waterproof": {"st": "page", "ev": "Waterproof"},
+                    "Warm lining": {"st": "page", "ev": "Fleece lining"},
+                },
+                "after": {
+                    "Brand": {"v": "ClientRetail", "src": "Filter", "conf": 1.0},
+                    "Waterproof": {"v": "Yes", "src": "Description", "conf": 0.95},
+                    "Warm lining": {"v": "Yes", "src": "Description", "conf": 0.95},
+                },
+                "issues": [],
+            }
+        ],
+        "listing_issues": [],
+    }
+    query_gen_reply = {
+        "queries": [
+            {
+                "id": "Q1",
+                "attr": "Waterproof",
+                "q": "waterproof boot",
+                "kind": "Short",
+                "required_criteria": {"Waterproof": ["Yes"]},
+                "reason": "Core feature search",
+            }
+        ]
+    }
+    findings_reply = {"key_findings": ["Waterproof info is buried in description."], "listing_issues": []}
+    llm_only_comp_reply = {
+        "market": "UK",
+        "category_label": "women's boots",
+        "competitors": [
+            # Self-exclusion & duplicate-domain guards must filter out client & dup entries
+            {
+                "name": "ClientRetail",
+                "domain": "clientretail.co.uk",
+                "attributes": [
+                    {"attribute": "Waterproof", "status": "Yes", "filter_note": "self"},
+                    {"attribute": "Warm lining", "status": "Yes", "filter_note": "self"},
+                ],
+            },
+            {
+                "name": "SecretCompAlpha",
+                "domain": "alpha-boots.co.uk",
+                "attributes": [
+                    {"attribute": "Waterproof", "status": "Yes", "filter_note": "Features: Waterproof"},
+                    {"attribute": "Warm lining", "status": "No", "filter_note": "Not in filters"},
+                ],
+            },
+            {
+                "name": "SecretCompAlphaDup",
+                "domain": "shop.alpha-boots.co.uk",
+                "attributes": [
+                    {"attribute": "Waterproof", "status": "Yes", "filter_note": "dup"},
+                ],
+            },
+            {
+                "name": "SecretCompBeta",
+                "domain": "beta-shoes.co.uk",
+                "attributes": [
+                    {"attribute": "Waterproof", "status": "Yes", "filter_note": "Weatherproof"},
+                    {"attribute": "Warm lining", "status": "Yes", "filter_note": "Lining: Fleece"},
+                ],
+            },
+            {
+                "name": "SecretCompGamma",
+                "domain": "gamma-fashion.co.uk",
+                "attributes": [
+                    {"attribute": "Waterproof", "status": "No", "filter_note": "Not in filters"},
+                    {"attribute": "Warm lining", "status": "No", "filter_note": "Not in filters"},
+                ],
+            },
+            {
+                "name": "SecretCompDelta",
+                "domain": "delta-footwear.co.uk",
+                "attributes": [
+                    {"attribute": "Waterproof", "status": "Yes", "filter_note": "Water resistant"},
+                    {"attribute": "Warm lining", "status": "No", "filter_note": "Not in filters"},
+                ],
+            },
+            {
+                "name": "SecretCompEpsilon",
+                "domain": "epsilon-style.co.uk",
+                "attributes": [
+                    {"attribute": "Waterproof", "status": "No", "filter_note": "Not in filters"},
+                    {"attribute": "Warm lining", "status": "No", "filter_note": "Not in filters"},
+                ],
+            },
+        ],
+    }
+
+    llm_cfg = LLMConfig(api_key="sk-llm-only-test", model="gpt-6-luna", brain_model="gpt-6.2-sol")
+    tracker = RunCostTracker(ctx)
+
+    with responses.RequestsMock() as rsps:
+        for reply in (schema_reply, enrich_reply, query_gen_reply, findings_reply, llm_only_comp_reply):
+            rsps.add(
+                responses.POST,
+                "https://api.openai.com/v1/chat/completions",
+                json={
+                    "model": "gpt-6-luna",
+                    "choices": [{"message": {"content": json.dumps(reply)}}],
+                    "usage": {"prompt_tokens": 500, "completion_tokens": 250},
+                },
+                status=200,
+            )
+
+        dataset = run_phase2_analysis(
+            ctx,
+            search_mode="simulated",
+            generate_workbooks=False,
+            llm_config=llm_cfg,
+            cost_tracker=tracker,
+            competitor_fallback_mode="llm_only",
+        )
+
+        # Confirm the 5th call (competitor_llm_estimate) explicitly targeted gpt-6-luna (NOT gpt-6.2-sol)
+        assert len(rsps.calls) == 5
+        comp_req_body = json.loads(rsps.calls[-1].request.body.decode("utf-8"))
+        assert comp_req_body["model"] == "gpt-6-luna"
+
+    assert dataset.competitor_benchmark is not None
+    assert dataset.competitor_benchmark.competitor_count == 5
+    assert dataset.competitor_benchmark.checked_count == 5
+    assert dataset.competitor_benchmark.market == "UK"
+    assert dataset.competitor_benchmark.category_label == "women's boots"
+    scores = {s.attribute: (s.yes, s.checked) for s in dataset.competitor_benchmark.attributes}
+    assert scores == {"Waterproof": (3, 5), "Warm lining": (1, 5)}
+
+    # Verify backend audit artifact captures 5 unique competitors with discovery_mode='llm_only'
+    audit_report = CompetitorAuditReport.model_validate_json(
+        ctx.competitor_audit_json_path.read_text(encoding="utf-8")
+    )
+    assert audit_report.discovery_mode == "llm_only"
+    assert len(audit_report.rows) == 10
+    assert "SecretCompAlphaDup" not in {r.competitor for r in audit_report.rows}
+
+    # Verify cost report tracks competitor_llm_estimate on gpt-6-luna with zero web searches
+    cost_rep = json.loads(ctx.cost_report_json_path.read_text(encoding="utf-8"))
+    assert cost_rep["totals"]["web_search_calls"] == 0
+    assert cost_rep["totals"]["tool_cost_usd"] == 0.0
+    comp_calls = [c for c in cost_rep["calls"] if c["operation"] == "competitor_llm_estimate"]
+    assert len(comp_calls) == 1
+    assert comp_calls[0]["model_requested"] == "gpt-6-luna"
+    assert comp_calls[0]["total_cost_usd"] < 0.001
+
+    # Strict privacy: zero competitor identities anywhere in client outputs or WebApp API
+    client_json_lower = ctx.dashboard_data_path.read_text(encoding="utf-8").lower()
+    client_html_lower = ctx.dashboard_html_path.read_text(encoding="utf-8").lower()
+    for forbidden in ("secretcompalpha", "alpha-boots", "beta-shoes", "epsilon-style"):
+        assert forbidden not in client_json_lower
+        assert forbidden not in client_html_lower
+
+    web_app = WebApp(runs_root=runs_root, fixtures_dir=FIXTURES)
+    for api_route in ("/api/runs", f"/api/runs/{ctx.run_id}", "/api/dashboards", f"/api/runs/{ctx.run_id}/dashboard-data"):
+        st, _, body, _ = web_app.handle_get(api_route)
+        assert st == 200
+        assert "secretcompalpha" not in body.decode("utf-8").lower()
+
+
+def test_competitor_fallback_off_and_cli_llm_only_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """COMPETITOR_FALLBACK_MODE='off' disables all competitor calls; CLI --mode llm-only updates saved runs."""
+    runs_root = tmp_path / "runs"
+    ctx = RunContext(run_id="run-cli-llm-only", runs_root=runs_root)
+    ctx.ensure_dirs()
+    ctx.extracted_jsonl_path.write_text(
+        json.dumps(
+            {
+                "product_n": 1,
+                "url": "https://www.brandx.example/p/1",
+                "title": "Rain Shell Jacket",
+                "brand": "BrandX",
+                "price": "99.00",
+                "currency": "USD",
+                "description": "Breathable waterproof jacket.",
+                "bullets": ["Waterproof"],
+                "kv_pairs": [],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    ctx.listing_filters_path.write_text(json.dumps([{"name": "Brand", "values": ["BrandX"]}]), encoding="utf-8")
+
+    schema_reply = {
+        "retailer_name": "BrandX",
+        "domain": "brandx.example",
+        "category_name": "Jackets",
+        "currency_code": "USD",
+        "currency_symbol": "$",
+        "filter_attrs": [{"name": "Brand", "label": "Brand", "allowed_values": ["BrandX"]}],
+        "decision_attrs": [{"name": "Waterproof", "label": "Waterproof", "allowed_values": ["Yes", "No"]}],
+    }
+    enrich_reply = {
+        "products": [
+            {
+                "n": 1,
+                "subtype": "Rain Jackets",
+                "today": {"Brand": {"st": "filter", "ev": "BrandX"}, "Waterproof": {"st": "page", "ev": "Waterproof"}},
+                "after": {"Brand": {"v": "BrandX", "src": "Filter", "conf": 1.0}, "Waterproof": {"v": "Yes", "src": "Description", "conf": 0.9}},
+                "issues": [],
+            }
+        ],
+        "listing_issues": [],
+    }
+    query_gen_reply = {
+        "queries": [
+            {
+                "id": "Q1",
+                "attr": "Waterproof",
+                "q": "waterproof jacket",
+                "kind": "Short",
+                "required_criteria": {"Waterproof": ["Yes"]},
+            }
+        ]
+    }
+    findings_reply = {"key_findings": ["Waterproof is in description."], "listing_issues": []}
+
+    monkeypatch.setenv("ENABLE_COMPETITOR_CHECK", "false")
+    monkeypatch.setenv("COMPETITOR_FALLBACK_MODE", "off")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-cli-llm-only")
+
+    with responses.RequestsMock() as rsps:
+        for reply in (schema_reply, enrich_reply, query_gen_reply, findings_reply):
+            rsps.add(
+                responses.POST,
+                "https://api.openai.com/v1/chat/completions",
+                json={
+                    "model": "gpt-6-luna",
+                    "choices": [{"message": {"content": json.dumps(reply)}}],
+                    "usage": {"prompt_tokens": 200, "completion_tokens": 50},
+                },
+                status=200,
+            )
+
+        dataset = run_phase2_analysis(
+            ctx,
+            search_mode="simulated",
+            generate_workbooks=False,
+            competitor_fallback_mode="off",
+        )
+        assert len(rsps.calls) == 4
+        assert dataset.competitor_benchmark is None
+
+    # Now run CLI `competitor-check --mode llm-only` to add benchmark in 1 Luna call
+    cli_reply = {
+        "market": "US",
+        "category_label": "rain jackets",
+        "competitors": [
+            {
+                "name": f"CompUS{i}",
+                "domain": f"compus{i}.example",
+                "attributes": [
+                    {"attribute": "Waterproof", "status": "Yes" if i < 4 else "No", "filter_note": "Weatherproof"}
+                ],
+            }
+            for i in range(5)
+        ],
+    }
+    with responses.RequestsMock() as rsps:
+        rsps.add(
+            responses.POST,
+            "https://api.openai.com/v1/chat/completions",
+            json={
+                "model": "gpt-6-luna",
+                "choices": [{"message": {"content": json.dumps(cli_reply)}}],
+                "usage": {"prompt_tokens": 400, "completion_tokens": 180},
+            },
+            status=200,
+        )
+        runner = CliRunner()
+        res = runner.invoke(
+            cli_app,
+            ["competitor-check", "--run-dir", str(ctx.run_dir), "--mode", "llm-only"],
+        )
+
+    assert res.exit_code == 0, res.output
+    refreshed = DashboardDataset.model_validate_json(ctx.dashboard_data_path.read_text(encoding="utf-8"))
+    assert refreshed.competitor_benchmark is not None
+    assert refreshed.competitor_benchmark.market == "US"
+    assert refreshed.competitor_benchmark.attributes[0].yes == 4
+    assert refreshed.competitor_benchmark.attributes[0].checked == 5

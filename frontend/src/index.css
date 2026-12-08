@@ -46,3 +46,56 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #9ca3af;
 }
+
+/* Claude-inspired warm thinking shimmer & caret for live progress status */
+@keyframes liveShimmer {
+  0% {
+    background-position: 120% 50%;
+  }
+  100% {
+    background-position: -120% 50%;
+  }
+}
+
+@keyframes caretBlink {
+  0%,
+  45% {
+    opacity: 1;
+  }
+  55%,
+  100% {
+    opacity: 0.2;
+  }
+}
+
+.live-thinking-shimmer {
+  background: linear-gradient(
+    90deg,
+    #111827 0%,
+    #111827 32%,
+    #d36500 50%,
+    #111827 68%,
+    #111827 100%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: liveShimmer 2.4s linear infinite;
+}
+
+.live-thinking-caret {
+  animation: caretBlink 0.9s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-thinking-shimmer {
+    background: none;
+    color: #111827;
+    animation: none;
+  }
+
+  .live-thinking-caret {
+    animation: none;
+  }
+}

@@ -9,7 +9,8 @@ pipeline:
   base_rules_pack: default_pdp_rules.yaml
   always_synthesize_rules: true
   generate_backend_workbooks: true
-  enable_competitor_check: true
+  enable_competitor_check: false
+  competitor_fallback_mode: llm_only
   competitor_discovery_mode: auto
   competitor_target_count: 5
   competitor_max_candidates: 15
