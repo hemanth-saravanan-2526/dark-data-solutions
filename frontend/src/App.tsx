@@ -1,14 +1,19 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  ApiError,
+  fetchAuthMe,
   fetchDashboardData,
   fetchDashboards,
+  loginUser,
+  logoutUser,
   pollJob,
   startUrlAnalysis,
   submitBrandApprovals,
 } from './api';
 import type {
   ApprovalUpdatePayload,
+  AuthUser,
   DashboardDataset,
   DashboardSummaryCard,
   ScrapeJobState,
@@ -16,13 +21,22 @@ import type {
 import { Navbar } from './components/Navbar';
 import { Footer } from './components/Footer';
 import { SavedReportsDrawer } from './components/SavedReportsDrawer';
+import { LoginView } from './views/LoginView';
+import { AdminPortalView } from './views/AdminPortalView';
 import { HomeView } from './views/HomeView';
 import { AgenticProgressView } from './views/AgenticProgressView';
 import { DashboardView } from './views/DashboardView';
 
-type ViewMode = 'home' | 'running' | 'dashboard';
+type ViewMode = 'login' | 'home' | 'running' | 'dashboard' | 'admin';
 
 export const App: React.FC = () => {
+  const [authBooting, setAuthBooting] = useState<boolean>(true);
+  const [authRequired, setAuthRequired] = useState<boolean>(true);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [supportContactEmail, setSupportContactEmail] = useState<string>('');
+  const [loginSubmitting, setLoginSubmitting] = useState<boolean>(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
+
   const [view, setView] = useState<ViewMode>('home');
   const [dashboards, setDashboards] = useState<DashboardSummaryCard[]>([]);
   const [loadingDashboards, setLoadingDashboards] = useState<boolean>(true);
@@ -37,44 +51,113 @@ export const App: React.FC = () => {
   const [savingApprovals, setSavingApprovals] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
+  const handleSessionExpired = useCallback(() => {
+    setAuthUser(null);
+    setActiveDataset(null);
+    setActiveJob(null);
+    setDashboards([]);
+    setSavedOpen(false);
+    setView('login');
+  }, []);
+
+  const refreshAuthUser = useCallback(async () => {
+    try {
+      const me = await fetchAuthMe();
+      setAuthRequired(me.auth_required);
+      setSupportContactEmail(me.support_contact_email || '');
+      if (me.user) {
+        setAuthUser(me.user);
+      } else if (me.auth_required) {
+        handleSessionExpired();
+      }
+      return me;
+    } catch {
+      return null;
+    }
+  }, [handleSessionExpired]);
+
   const refreshDashboards = useCallback(async () => {
     try {
       const list = await fetchDashboards();
       setDashboards(list);
-    } catch {
-      // Ignore transient errors during initial poll
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        handleSessionExpired();
+      }
     } finally {
       setLoadingDashboards(false);
     }
-  }, []);
+  }, [handleSessionExpired]);
 
-  const openDashboard = useCallback(async (runId: string) => {
-    setLoadingDataset(true);
-    setSubmitError(null);
-    try {
-      const data = await fetchDashboardData(runId);
-      setActiveDataset(data);
-      setView('dashboard');
-      window.location.hash = `dashboard/${encodeURIComponent(runId)}`;
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Could not open dashboard');
-      setView('home');
-    } finally {
-      setLoadingDataset(false);
-    }
-  }, []);
-
-  // Load saved dashboards & honor URL hash deep link on mount
-  useEffect(() => {
-    refreshDashboards();
-    const hash = window.location.hash || '';
-    if (hash.startsWith('#dashboard/')) {
-      const runId = decodeURIComponent(hash.slice('#dashboard/'.length));
-      if (runId) {
-        openDashboard(runId);
+  const openDashboard = useCallback(
+    async (runId: string) => {
+      setLoadingDataset(true);
+      setSubmitError(null);
+      try {
+        const data = await fetchDashboardData(runId);
+        setActiveDataset(data);
+        setView('dashboard');
+        window.location.hash = `dashboard/${encodeURIComponent(runId)}`;
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          handleSessionExpired();
+          return;
+        }
+        setSubmitError(err instanceof Error ? err.message : 'Could not open dashboard');
+        setView(authUser?.role === 'admin' ? 'admin' : 'home');
+      } finally {
+        setLoadingDataset(false);
       }
-    }
+    },
+    [authUser?.role, handleSessionExpired]
+  );
+
+  // Check session on startup before showing portal content
+  useEffect(() => {
+    let active = true;
+    const init = async () => {
+      try {
+        const me = await fetchAuthMe();
+        if (!active) return;
+        setAuthRequired(me.auth_required);
+        setSupportContactEmail(me.support_contact_email || '');
+        if (me.auth_required && !me.user) {
+          setAuthUser(null);
+          setView('login');
+          setLoadingDashboards(false);
+          return;
+        }
+        setAuthUser(me.user);
+        await refreshDashboards();
+        if (!active) return;
+
+        const hash = window.location.hash || '';
+        if (hash.startsWith('#dashboard/')) {
+          const runId = decodeURIComponent(hash.slice('#dashboard/'.length));
+          if (runId) {
+            await openDashboard(runId);
+            return;
+          }
+        }
+        if (me.user?.role === 'admin' && hash !== '#home') {
+          setView('admin');
+        } else {
+          setView('home');
+        }
+      } catch {
+        if (active) {
+          setView('login');
+          setLoadingDashboards(false);
+        }
+      } finally {
+        if (active) setAuthBooting(false);
+      }
+    };
+    init();
+    return () => {
+      active = false;
+    };
   }, [openDashboard, refreshDashboards]);
 
   // Poll active multi-agent job cleanly
@@ -92,10 +175,19 @@ export const App: React.FC = () => {
         setActiveJob(next);
         if (next.status === 'completed') {
           window.clearInterval(timer);
+          await refreshAuthUser();
           await refreshDashboards();
           await openDashboard(next.run_id);
+        } else if (next.status === 'failed' || next.team_followup) {
+          window.clearInterval(timer);
+          await refreshAuthUser();
         }
       } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          window.clearInterval(timer);
+          handleSessionExpired();
+          return;
+        }
         consecutiveErrors += 1;
         const isNotFound = err instanceof Error && /not found|404/i.test(err.message);
         if (isNotFound || consecutiveErrors >= 5) {
@@ -105,12 +197,42 @@ export const App: React.FC = () => {
               ? { ...prev, status: 'failed', team_followup: true, error: null }
               : prev
           );
+          await refreshAuthUser();
         }
       }
     }, 1500);
 
     return () => window.clearInterval(timer);
-  }, [activeJob, openDashboard, refreshDashboards, view]);
+  }, [activeJob, handleSessionExpired, openDashboard, refreshAuthUser, refreshDashboards, view]);
+
+  const handleLogin = async (userId: string, password: string) => {
+    setLoginSubmitting(true);
+    setLoginError(null);
+    try {
+      const res = await loginUser(userId, password);
+      setAuthUser(res.user);
+      setSupportContactEmail(res.support_contact_email || '');
+      setLoadingDashboards(true);
+      await refreshDashboards();
+      setView(res.user.role === 'admin' ? 'admin' : 'home');
+      window.location.hash = '';
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (err) {
+      setLoginError(err instanceof Error ? err.message : 'Unable to sign in');
+    } finally {
+      setLoginSubmitting(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await logoutUser();
+    } catch {
+      // Ignore network issues on logout
+    }
+    window.location.hash = '';
+    handleSessionExpired();
+  };
 
   const handleAnalyzeUrl = async (url: string) => {
     setSubmittingUrl(true);
@@ -121,7 +243,13 @@ export const App: React.FC = () => {
       setView('running');
       window.location.hash = `running/${encodeURIComponent(job.job_id)}`;
       window.scrollTo({ top: 0, behavior: 'smooth' });
+      await refreshAuthUser();
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        handleSessionExpired();
+        return;
+      }
+      await refreshAuthUser();
       setSubmitError(err instanceof Error ? err.message : 'Unable to start catalog analysis');
     } finally {
       setSubmittingUrl(false);
@@ -129,9 +257,23 @@ export const App: React.FC = () => {
   };
 
   const handleGoHome = () => {
+    if (authRequired && !authUser) {
+      setView('login');
+      return;
+    }
     setView('home');
     setSubmitError(null);
     window.location.hash = '';
+    refreshDashboards();
+    refreshAuthUser();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenAdmin = () => {
+    if (authUser?.role !== 'admin') return;
+    setView('admin');
+    setSubmitError(null);
+    window.location.hash = 'admin';
     refreshDashboards();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -151,22 +293,44 @@ export const App: React.FC = () => {
           : `Catalog enriched and metrics recalculated.`;
       setToastMessage(`Review saved. ${liftMsg}`);
       window.setTimeout(() => setToastMessage(null), 5000);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        handleSessionExpired();
+      } else {
+        throw err;
+      }
     } finally {
       setSavingApprovals(false);
     }
   };
 
+  if (authBooting) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#f8f8f8] text-black">
+        <div className="h-8 w-8 animate-spin rounded-full border-2 border-[#ff7a00] border-t-transparent" />
+        <p className="mt-3 text-[13px] font-semibold text-[#4a5b6d]">
+          Loading Dark Data Solution...
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="flex min-h-screen flex-col bg-white text-black">
-      <Navbar
-        onGoHome={handleGoHome}
-        onOpenSaved={() => {
-          refreshDashboards();
-          setSavedOpen(true);
-        }}
-        savedCount={dashboards.length}
-        activeView={view}
-      />
+      {view !== 'login' && (
+        <Navbar
+          onGoHome={handleGoHome}
+          onOpenSaved={() => {
+            refreshDashboards();
+            setSavedOpen(true);
+          }}
+          onOpenAdmin={handleOpenAdmin}
+          onLogout={handleLogout}
+          currentUser={authUser}
+          savedCount={dashboards.length}
+          activeView={view}
+        />
+      )}
 
       <div className="flex-1">
         {loadingDataset && view !== 'dashboard' ? (
@@ -180,6 +344,38 @@ export const App: React.FC = () => {
           </div>
         ) : (
           <AnimatePresence mode="wait">
+            {view === 'login' && (
+              <motion.div
+                key="login"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.25 }}
+              >
+                <LoginView
+                  onLogin={handleLogin}
+                  submitting={loginSubmitting}
+                  error={loginError}
+                />
+              </motion.div>
+            )}
+
+            {view === 'admin' && authUser?.role === 'admin' && (
+              <motion.div
+                key="admin"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.25 }}
+              >
+                <AdminPortalView
+                  onOpenDashboard={openDashboard}
+                  onStartNewAnalysis={handleGoHome}
+                  onAuthError={handleSessionExpired}
+                />
+              </motion.div>
+            )}
+
             {view === 'home' && (
               <motion.div
                 key="home"
@@ -195,6 +391,8 @@ export const App: React.FC = () => {
                   dashboards={dashboards}
                   onOpenDashboard={openDashboard}
                   loadingDashboards={loadingDashboards}
+                  currentUser={authUser}
+                  supportContactEmail={supportContactEmail}
                 />
               </motion.div>
             )}
@@ -233,14 +431,16 @@ export const App: React.FC = () => {
 
       <Footer />
 
-      <SavedReportsDrawer
-        open={savedOpen}
-        onClose={() => setSavedOpen(false)}
-        dashboards={dashboards}
-        activeRunId={activeDataset?.meta.run_id ?? null}
-        onSelectRun={openDashboard}
-        loading={loadingDashboards}
-      />
+      {view !== 'login' && (
+        <SavedReportsDrawer
+          open={savedOpen}
+          onClose={() => setSavedOpen(false)}
+          dashboards={dashboards}
+          activeRunId={activeDataset?.meta.run_id ?? null}
+          onSelectRun={openDashboard}
+          loading={loadingDashboards}
+        />
+      )}
     </div>
   );
 };

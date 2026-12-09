@@ -305,3 +305,116 @@ export interface ApprovalUpdatePayload {
   value?: string;
   status: 'approved' | 'not_applicable';
 }
+
+export type UserRole = 'admin' | 'standard' | 'special';
+export type DeliveryStatus = 'pending' | 'in_progress' | 'delivered';
+
+export interface AuthUser {
+  id: number;
+  user_id: string;
+  role: UserRole;
+  special_access: boolean;
+  full_name: string;
+  company_website: string;
+  email: string;
+  is_active: boolean;
+  run_limit: number | null;
+  runs_used: number;
+  can_run: boolean;
+  source: string;
+  sheet_row_index: number | null;
+  sheet_sync_pending: boolean;
+  created_at: string;
+  last_login_at: string | null;
+}
+
+export interface AuthMeResponse {
+  authenticated: boolean;
+  auth_required: boolean;
+  user: AuthUser | null;
+  support_contact_email: string;
+}
+
+export interface SheetsSyncStatus {
+  configured: boolean;
+  last_synced_at: string | null;
+  last_error: string | null;
+  imported_users: number;
+  pushed_users: number;
+  skipped_duplicates: number;
+}
+
+export interface SheetsSyncResult {
+  ok: boolean;
+  configured: boolean;
+  synced_at: string;
+  imported_users: number;
+  pushed_users: number;
+  skipped_duplicates: number;
+  error: string | null;
+}
+
+export interface AdminOverview {
+  total_users: number;
+  standard_users: number;
+  special_users: number;
+  total_runs: number;
+  completed_runs: number;
+  active_runs: number;
+  total_cost_usd: number;
+  pending_delivery_count: number;
+  total_delivery_count: number;
+  sheets: SheetsSyncStatus;
+}
+
+export interface AdminRunRecord {
+  run_id: string;
+  owner_user_id: string;
+  owner_email: string;
+  owner_role: string;
+  input_url: string;
+  domain: string;
+  retailer_name: string;
+  category_name: string;
+  status: string;
+  delivery_status: DeliveryStatus | null;
+  has_dashboard: boolean;
+  has_html: boolean;
+  cost_usd: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DeliveryQueueItem {
+  run_id: string;
+  job_id: string;
+  owner_user_id: string;
+  owner_email: string;
+  company_website: string;
+  input_url: string;
+  domain: string;
+  retailer_name: string;
+  stopped_at_stage: string;
+  internal_reason: string;
+  delivery_status: DeliveryStatus;
+  admin_notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateUserPayload {
+  user_id?: string;
+  company_website: string;
+  email: string;
+  full_name?: string;
+  password?: string;
+  special_access: boolean;
+}
+
+export interface CreateUserResponse {
+  ok: boolean;
+  user: AuthUser;
+  generated_password: string;
+  sheet_synced: boolean;
+  sheet_error: string | null;
+}

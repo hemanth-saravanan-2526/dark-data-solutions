@@ -20,6 +20,7 @@ build/
 orchestrator ref/
 sample_data/
 runs/
+data/
 
 # Frontend / Node
 node_modules/

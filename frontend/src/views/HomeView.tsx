@@ -8,7 +8,7 @@ import {
   Sparkles,
   SquareSplitHorizontal,
 } from 'lucide-react';
-import type { DashboardSummaryCard } from '../types';
+import type { AuthUser, DashboardSummaryCard } from '../types';
 import { RetailerLogo } from '../components/RetailerLogo';
 import { HeroDarkDataShowcase } from '../components/HeroDarkDataShowcase';
 
@@ -19,6 +19,8 @@ interface HomeViewProps {
   dashboards: DashboardSummaryCard[];
   onOpenDashboard: (runId: string) => void;
   loadingDashboards: boolean;
+  currentUser?: AuthUser | null;
+  supportContactEmail?: string;
 }
 
 export const HomeView: React.FC<HomeViewProps> = ({
@@ -28,9 +30,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
   dashboards,
   onOpenDashboard,
   loadingDashboards,
+  currentUser = null,
+  supportContactEmail = '',
 }) => {
   const [urlInput, setUrlInput] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
+  const quotaReached = Boolean(currentUser && currentUser.role === 'standard' && !currentUser.can_run);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -120,60 +125,100 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 </p>
               </motion.div>
 
-              {/* Single Category URL Form */}
-              <form onSubmit={handleSubmit} className="mt-7">
-                <label
-                  htmlFor="listing-url-input"
-                  className="block text-[11px] font-bold uppercase tracking-[0.09em] text-[#4a5b6d]"
-                >
-                  Category URL
-                </label>
-                <div className="mt-2 flex flex-col gap-2.5 rounded-[14px] border border-[#d6dce4] bg-white p-2 shadow-[0_12px_32px_-12px_rgba(15,23,42,0.12)] transition-all sm:flex-row sm:items-center focus-within:border-[#ff7a00] focus-within:ring-4 focus-within:ring-[#ff7a00]/10">
-                  <div className="flex flex-1 items-center gap-2.5 px-3">
-                    <Globe className="h-5 w-5 shrink-0 text-[#4a5b6d]" />
-                    <input
-                      id="listing-url-input"
-                      type="url"
-                      value={urlInput}
-                      onChange={(e) => setUrlInput(e.target.value)}
-                      placeholder="https://www.retailer.com/category"
-                      disabled={submitting}
-                      className="w-full bg-transparent py-2 text-[15px] text-black placeholder-[#4a5b6d]/60 focus:outline-none disabled:opacity-60"
-                      required
-                    />
-                  </div>
-                  <motion.button
-                    type="submit"
-                    disabled={submitting}
-                    whileHover={{ scale: 1.015 }}
-                    whileTap={{ scale: 0.985 }}
-                    className="inline-flex shrink-0 items-center justify-center gap-2 rounded-[8px] bg-[#ff7a00] px-[26px] py-[12px] text-[14px] font-bold text-white shadow-[0_2px_8px_rgba(255,122,0,0.28)] transition-colors hover:bg-[#e56d00] disabled:cursor-not-allowed disabled:opacity-60"
+              {/* Single Category URL Form (or Standard User Quota Notice) */}
+              {quotaReached ? (
+                <div className="mt-7 rounded-[16px] border border-[#ff7a00]/35 bg-[#fffaf5] p-6 shadow-[0_8px_24px_rgba(255,122,0,0.08)]">
+                  <span className="inline-flex items-center rounded-[3px] bg-[#fff7f2] px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-wider text-[#d36500]">
+                    1 of 1 Analysis Used
+                  </span>
+                  <h2 className="mt-2.5 font-editorial text-[22px] font-semibold text-black">
+                    Your complimentary catalog run is complete
+                  </h2>
+                  <p className="mt-1.5 text-[14px] leading-relaxed text-[#4a5b6d]">
+                    Standard accounts are limited to one category analysis. Please contact our admin
+                    team for access to run additional categories.
+                    {supportContactEmail ? (
+                      <>
+                        {' '}
+                        You can reach us at{' '}
+                        <a
+                          href={`mailto:${supportContactEmail}`}
+                          className="font-semibold text-[#d36500] underline"
+                        >
+                          {supportContactEmail}
+                        </a>
+                        .
+                      </>
+                    ) : null}
+                  </p>
+                  {dashboards.length > 0 && (
+                    <div className="mt-4">
+                      <button
+                        type="button"
+                        onClick={() => onOpenDashboard(dashboards[0].run_id)}
+                        className="inline-flex items-center gap-2 rounded-[8px] bg-[#ff7a00] px-5 py-2.5 text-[13.5px] font-bold text-white shadow-[0_2px_8px_rgba(255,122,0,0.28)] transition-colors hover:bg-[#e56d00]"
+                      >
+                        <span>View My Dark Data Report</span>
+                        <ArrowRight className="h-4 w-4" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <form onSubmit={handleSubmit} className="mt-7">
+                  <label
+                    htmlFor="listing-url-input"
+                    className="block text-[11px] font-bold uppercase tracking-[0.09em] text-[#4a5b6d]"
                   >
-                    <span>{submitting ? 'Deploying Agents...' : 'Analyze Catalog'}</span>
-                    <ArrowRight className="h-4 w-4" />
-                  </motion.button>
-                </div>
-
-                {displayError && (
-                  <p className="mt-2.5 text-[13px] font-medium text-red-600">{displayError}</p>
-                )}
-
-                <div className="mt-4 flex flex-wrap items-center gap-2">
-                  {[
-                    'Category-Agnostic AI',
-                    'Live Site Search Audit',
-                    'Real-Time Review',
-                  ].map((chip) => (
-                    <span
-                      key={chip}
-                      className="inline-flex items-center gap-1.5 rounded-[5px] border border-[#e5e5e5] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#4a5b6d]"
+                    Category URL
+                  </label>
+                  <div className="mt-2 flex flex-col gap-2.5 rounded-[14px] border border-[#d6dce4] bg-white p-2 shadow-[0_12px_32px_-12px_rgba(15,23,42,0.12)] transition-all sm:flex-row sm:items-center focus-within:border-[#ff7a00] focus-within:ring-4 focus-within:ring-[#ff7a00]/10">
+                    <div className="flex flex-1 items-center gap-2.5 px-3">
+                      <Globe className="h-5 w-5 shrink-0 text-[#4a5b6d]" />
+                      <input
+                        id="listing-url-input"
+                        type="url"
+                        value={urlInput}
+                        onChange={(e) => setUrlInput(e.target.value)}
+                        placeholder="https://www.retailer.com/category"
+                        disabled={submitting}
+                        className="w-full bg-transparent py-2 text-[15px] text-black placeholder-[#4a5b6d]/60 focus:outline-none disabled:opacity-60"
+                        required
+                      />
+                    </div>
+                    <motion.button
+                      type="submit"
+                      disabled={submitting}
+                      whileHover={{ scale: 1.015 }}
+                      whileTap={{ scale: 0.985 }}
+                      className="inline-flex shrink-0 items-center justify-center gap-2 rounded-[8px] bg-[#ff7a00] px-[26px] py-[12px] text-[14px] font-bold text-white shadow-[0_2px_8px_rgba(255,122,0,0.28)] transition-colors hover:bg-[#e56d00] disabled:cursor-not-allowed disabled:opacity-60"
                     >
-                      <span className="h-1.5 w-1.5 rounded-full bg-[#ff7a00]" />
-                      <span>{chip}</span>
-                    </span>
-                  ))}
-                </div>
-              </form>
+                      <span>{submitting ? 'Deploying Agents...' : 'Analyze Catalog'}</span>
+                      <ArrowRight className="h-4 w-4" />
+                    </motion.button>
+                  </div>
+
+                  {displayError && (
+                    <p className="mt-2.5 text-[13px] font-medium text-red-600">{displayError}</p>
+                  )}
+
+                  <div className="mt-4 flex flex-wrap items-center gap-2">
+                    {[
+                      'Category-Agnostic AI',
+                      'Live Site Search Audit',
+                      'Real-Time Review',
+                    ].map((chip) => (
+                      <span
+                        key={chip}
+                        className="inline-flex items-center gap-1.5 rounded-[5px] border border-[#e5e5e5] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#4a5b6d]"
+                      >
+                        <span className="h-1.5 w-1.5 rounded-full bg-[#ff7a00]" />
+                        <span>{chip}</span>
+                      </span>
+                    ))}
+                  </div>
+                </form>
+              )}
             </motion.div>
 
             {/* Right Interactive Before / After Visual Showcase */}

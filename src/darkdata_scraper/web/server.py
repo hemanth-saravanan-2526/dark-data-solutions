@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from datetime import datetime, timezone
 from http import HTTPStatus
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -19,7 +21,9 @@ from darkdata_scraper.config import (
     load_app_config,
 )
 from darkdata_scraper.orchestrator.client import OrchestratorClient
-from darkdata_scraper.web.job_manager import RULES_DIR, JobManager
+from darkdata_scraper.web.auth_store import AuthStore
+from darkdata_scraper.web.job_manager import RULES_DIR, JobManager, QuotaExceededError
+from darkdata_scraper.web.sheets_sync import GoogleSheetsSyncService
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 STATIC_INDEX_PATH = STATIC_DIR / "index.html"
@@ -128,10 +132,15 @@ def _list_runs(runs_root: Path) -> list[dict[str, Any]]:
     return runs
 
 
-def _list_dashboards(runs_root: Path) -> list[dict[str, Any]]:
+def _list_dashboards(
+    runs_root: Path,
+    allowed_run_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
     if not runs_root.exists():
         return []
     dirs = [d for d in runs_root.iterdir() if d.is_dir() and _RUN_ID_RE.match(d.name)]
+    if allowed_run_ids is not None:
+        dirs = [d for d in dirs if d.name in allowed_run_ids]
     dirs.sort(key=lambda d: d.stat().st_mtime, reverse=True)
 
     dashboards: list[dict[str, Any]] = []
@@ -203,22 +212,115 @@ def _load_run_detail(runs_root: Path, run_id: str) -> dict[str, Any] | None:
     }
 
 
-def _json_response(status: int, data: Any) -> tuple[int, str, bytes, dict[str, str]]:
+def _json_response(
+    status: int,
+    data: Any,
+    extra_headers: dict[str, str] | None = None,
+) -> tuple[int, str, bytes, dict[str, str]]:
     return (
         status,
         "application/json; charset=utf-8",
         json.dumps(data, ensure_ascii=False).encode("utf-8"),
-        {},
+        dict(extra_headers or {}),
+    )
+
+
+_SESSION_COOKIE_NAME = "dds_session"
+_SESSION_MAX_AGE = 7 * 24 * 3600
+
+
+def _extract_session_token(headers: dict[str, str] | None) -> str | None:
+    if not headers:
+        return None
+    cookie_header = ""
+    for k, v in headers.items():
+        if k.lower() == "cookie":
+            cookie_header = v
+            break
+    if not cookie_header:
+        return None
+    jar = SimpleCookie()
+    try:
+        jar.load(cookie_header)
+    except Exception:
+        return None
+    morsel = jar.get(_SESSION_COOKIE_NAME)
+    return morsel.value if morsel else None
+
+
+def _session_cookie_header(token: str, max_age: int = _SESSION_MAX_AGE) -> str:
+    return (
+        f"{_SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}"
     )
 
 
 class WebApp:
     """Transport-agnostic request router for the Scraping Console UI & API."""
 
-    def __init__(self, runs_root: Path, fixtures_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        runs_root: Path,
+        fixtures_dir: Path | None = None,
+        *,
+        auth_db_path: Path | None = None,
+        require_auth: bool = False,
+        start_sheets_worker: bool = False,
+    ) -> None:
         self.runs_root = runs_root.resolve()
         self.fixtures_dir = fixtures_dir
-        self.job_manager = JobManager(runs_root=self.runs_root, fixtures_dir=fixtures_dir)
+        self.require_auth = require_auth
+        if auth_db_path is not None:
+            resolved_db = auth_db_path
+        elif self.runs_root == (Path.cwd() / "runs").resolve() and os.environ.get("AUTH_DB_PATH"):
+            resolved_db = Path(os.environ["AUTH_DB_PATH"])
+        else:
+            resolved_db = self.runs_root.parent / "data" / "portal.db"
+        self.auth_store = AuthStore(db_path=resolved_db)
+        self.sheets_sync = GoogleSheetsSyncService(self.auth_store)
+        if start_sheets_worker:
+            self.sheets_sync.start_background_worker()
+        self.job_manager = JobManager(
+            runs_root=self.runs_root,
+            fixtures_dir=fixtures_dir,
+            auth_store=self.auth_store,
+        )
+
+    def _current_user(self, headers: dict[str, str] | None) -> dict[str, Any] | None:
+        token = _extract_session_token(headers)
+        if not token:
+            return None
+        return self.auth_store.get_user_by_session(token)
+
+    def _require_user(
+        self,
+        headers: dict[str, str] | None,
+        *,
+        admin_only: bool = False,
+    ) -> tuple[dict[str, Any] | None, tuple[int, str, bytes, dict[str, str]] | None]:
+        user = self._current_user(headers)
+        if not self.require_auth and user is None:
+            if admin_only:
+                # Backward-compatible unit-test mode without require_auth
+                return {"user_id": "admin", "role": "admin", "can_run": True}, None
+            return None, None
+        if user is None:
+            return None, _json_response(
+                HTTPStatus.UNAUTHORIZED,
+                {"error": "Authentication required.", "code": "AUTH_REQUIRED"},
+            )
+        if admin_only and user["role"] != "admin":
+            return None, _json_response(
+                HTTPStatus.FORBIDDEN,
+                {"error": "Admin access is required for this resource.", "code": "ADMIN_REQUIRED"},
+            )
+        return user, None
+
+    def _can_access_run(self, run_id: str, user: dict[str, Any] | None) -> bool:
+        if user is None:
+            return not self.require_auth
+        if user["role"] == "admin":
+            return True
+        return self.auth_store.is_run_owner(run_id, user["user_id"])
 
     def _serve_frontend_path(self, path: str) -> tuple[int, str, bytes, dict[str, str]] | None:
         dist_index = STATIC_DIST_DIR / "index.html"
@@ -240,13 +342,29 @@ class WebApp:
                 return (HTTPStatus.OK, "text/html; charset=utf-8", dist_index.read_bytes(), {})
         return None
 
-    def handle_get(self, raw_path: str) -> tuple[int, str, bytes, dict[str, str]]:
+    def handle_get(
+        self,
+        raw_path: str,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, str, bytes, dict[str, str]]:
         path = urlparse(raw_path).path
 
         if path in {"/", "/index.html"}:
             served = self._serve_frontend_path(path)
             if served is not None:
                 return served
+
+        if path == "/api/auth/me":
+            user = self._current_user(headers)
+            return _json_response(
+                HTTPStatus.OK,
+                {
+                    "authenticated": user is not None,
+                    "auth_required": self.require_auth,
+                    "user": user,
+                    "support_contact_email": (os.environ.get("SUPPORT_CONTACT_EMAIL") or "").strip(),
+                },
+            )
 
         if path == "/api/health":
             orch_cfg = OrchestratorConfig(health_timeout_seconds=2.5)
@@ -277,27 +395,90 @@ class WebApp:
             )
 
         if path == "/api/rules":
+            _, err = self._require_user(headers)
+            if err is not None:
+                return err
             rules = sorted(p.name for p in RULES_DIR.glob("*.yaml")) if RULES_DIR.exists() else []
             return _json_response(HTTPStatus.OK, {"rules": rules})
 
+        if path == "/api/admin/overview":
+            _, err = self._require_user(headers, admin_only=True)
+            if err is not None:
+                return err
+            overview = self.auth_store.get_admin_overview(self.runs_root)
+            overview["sheets"] = self.sheets_sync.get_status()
+            return _json_response(HTTPStatus.OK, overview)
+
+        if path == "/api/admin/users":
+            _, err = self._require_user(headers, admin_only=True)
+            if err is not None:
+                return err
+            return _json_response(
+                HTTPStatus.OK,
+                {
+                    "users": self.auth_store.list_users(),
+                    "sheets": self.sheets_sync.get_status(),
+                },
+            )
+
+        if path == "/api/admin/runs":
+            _, err = self._require_user(headers, admin_only=True)
+            if err is not None:
+                return err
+            return _json_response(HTTPStatus.OK, {"runs": self.auth_store.list_all_runs(self.runs_root)})
+
+        if path == "/api/admin/delivery-queue":
+            _, err = self._require_user(headers, admin_only=True)
+            if err is not None:
+                return err
+            return _json_response(
+                HTTPStatus.OK,
+                {"items": self.auth_store.list_delivery_queue(self.runs_root)},
+            )
+
         if path == "/api/runs":
+            _, err = self._require_user(headers, admin_only=True)
+            if err is not None:
+                return err
             return _json_response(HTTPStatus.OK, {"runs": _list_runs(self.runs_root)})
 
         if path == "/api/dashboards":
-            return _json_response(HTTPStatus.OK, {"dashboards": _list_dashboards(self.runs_root)})
+            user, err = self._require_user(headers)
+            if err is not None:
+                return err
+            allowed_ids: set[str] | None = None
+            if user is not None and user["role"] != "admin":
+                allowed_ids = self.auth_store.get_owned_run_ids(user["user_id"])
+            return _json_response(
+                HTTPStatus.OK,
+                {"dashboards": _list_dashboards(self.runs_root, allowed_run_ids=allowed_ids)},
+            )
 
         if path.startswith("/api/jobs/"):
+            user, err = self._require_user(headers)
+            if err is not None:
+                return err
             job_id = unquote(path[len("/api/jobs/") :]).strip("/")
             job = self.job_manager.get_job(job_id)
             if job is None:
                 return _json_response(HTTPStatus.NOT_FOUND, {"error": "Job not found"})
+            if user is not None and user["role"] != "admin":
+                if job.owner_user_id and job.owner_user_id != user["user_id"]:
+                    return _json_response(HTTPStatus.FORBIDDEN, {"error": "Access denied to this job"})
+                if not job.owner_user_id and not self.auth_store.is_run_owner(job.run_id, user["user_id"]):
+                    return _json_response(HTTPStatus.FORBIDDEN, {"error": "Access denied to this job"})
             return _json_response(HTTPStatus.OK, job.model_dump())
 
         parts = [unquote(p) for p in path.strip("/").split("/") if p]
         if len(parts) == 5 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "download":
+            user, err = self._require_user(headers)
+            if err is not None:
+                return err
             run_id, filename = parts[2], parts[4]
             if not _RUN_ID_RE.match(run_id) or filename not in _ALLOWED_DOWNLOADS:
                 return _json_response(HTTPStatus.BAD_REQUEST, {"error": "Invalid run_id or file"})
+            if not self._can_access_run(run_id, user):
+                return _json_response(HTTPStatus.FORBIDDEN, {"error": "Access denied to this report"})
             target = (self.runs_root / run_id / filename).resolve()
             if not str(target).startswith(str(self.runs_root)) or not target.exists():
                 return _json_response(HTTPStatus.NOT_FOUND, {"error": "File not found"})
@@ -309,9 +490,14 @@ class WebApp:
             )
 
         if len(parts) == 6 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "download" and parts[4] == "workbooks":
+            user, err = self._require_user(headers)
+            if err is not None:
+                return err
             run_id, wb_name = parts[2], parts[5]
             if not _RUN_ID_RE.match(run_id) or wb_name not in _ALLOWED_WORKBOOKS:
                 return _json_response(HTTPStatus.BAD_REQUEST, {"error": "Invalid run_id or workbook"})
+            if not self._can_access_run(run_id, user):
+                return _json_response(HTTPStatus.FORBIDDEN, {"error": "Access denied to this workbook"})
             target = (self.runs_root / run_id / "workbooks" / wb_name).resolve()
             if not str(target).startswith(str(self.runs_root)) or not target.exists():
                 return _json_response(HTTPStatus.NOT_FOUND, {"error": "Workbook not found"})
@@ -323,9 +509,14 @@ class WebApp:
             )
 
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "logo":
+            user, err = self._require_user(headers)
+            if err is not None:
+                return err
             run_id = parts[2]
             if not _RUN_ID_RE.match(run_id):
                 return _json_response(HTTPStatus.BAD_REQUEST, {"error": "Invalid run_id"})
+            if not self._can_access_run(run_id, user):
+                return _json_response(HTTPStatus.FORBIDDEN, {"error": "Access denied"})
             ctx = RunContext(run_id=run_id, runs_root=self.runs_root)
             if not ctx.run_dir.exists():
                 return _json_response(HTTPStatus.NOT_FOUND, {"error": "Run not found"})
@@ -353,9 +544,14 @@ class WebApp:
             return (HTTPStatus.OK, mime, logo_path.read_bytes(), {"Cache-Control": "public, max-age=3600"})
 
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "dashboard-data":
+            user, err = self._require_user(headers)
+            if err is not None:
+                return err
             run_id = parts[2]
             if not _RUN_ID_RE.match(run_id):
                 return _json_response(HTTPStatus.BAD_REQUEST, {"error": "Invalid run_id"})
+            if not self._can_access_run(run_id, user):
+                return _json_response(HTTPStatus.FORBIDDEN, {"error": "Access denied to this dashboard"})
             ctx = RunContext(run_id=run_id, runs_root=self.runs_root)
             if not ctx.dashboard_data_path.exists():
                 return _json_response(HTTPStatus.NOT_FOUND, {"error": "Phase 2 dashboard_data.json not generated yet"})
@@ -373,9 +569,14 @@ class WebApp:
             )
 
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "dashboard.html":
+            user, err = self._require_user(headers)
+            if err is not None:
+                return err
             run_id = parts[2]
             if not _RUN_ID_RE.match(run_id):
                 return _json_response(HTTPStatus.BAD_REQUEST, {"error": "Invalid run_id"})
+            if not self._can_access_run(run_id, user):
+                return _json_response(HTTPStatus.FORBIDDEN, {"error": "Access denied to this dashboard"})
             ctx = RunContext(run_id=run_id, runs_root=self.runs_root)
             if not ctx.dashboard_html_path.exists():
                 return _json_response(HTTPStatus.NOT_FOUND, {"error": "Phase 2 dashboard HTML not generated yet"})
@@ -392,6 +593,11 @@ class WebApp:
             )
 
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "runs":
+            user, err = self._require_user(headers)
+            if err is not None:
+                return err
+            if not self._can_access_run(parts[2], user):
+                return _json_response(HTTPStatus.FORBIDDEN, {"error": "Access denied to this run"})
             detail = _load_run_detail(self.runs_root, parts[2])
             if detail is None:
                 return _json_response(HTTPStatus.NOT_FOUND, {"error": "Run not found"})
@@ -403,7 +609,12 @@ class WebApp:
 
         return _json_response(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {path}"})
 
-    def handle_post(self, raw_path: str, raw_body: bytes) -> tuple[int, str, bytes, dict[str, str]]:
+    def handle_post(
+        self,
+        raw_path: str,
+        raw_body: bytes,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, str, bytes, dict[str, str]]:
         path = urlparse(raw_path).path
         parts = [unquote(p) for p in path.strip("/").split("/") if p]
 
@@ -414,7 +625,147 @@ class WebApp:
         except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
             return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
 
+        if path == "/api/auth/login":
+            uid = str(body.get("user_id") or "").strip()
+            pw = str(body.get("password") or "")
+            res = self.auth_store.authenticate(uid, pw)
+            if res is None:
+                return _json_response(
+                    HTTPStatus.UNAUTHORIZED,
+                    {"error": "Invalid User ID or password."},
+                )
+            user_dict, token = res
+            return _json_response(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "user": user_dict,
+                    "support_contact_email": (os.environ.get("SUPPORT_CONTACT_EMAIL") or "").strip(),
+                },
+                extra_headers={"Set-Cookie": _session_cookie_header(token)},
+            )
+
+        if path == "/api/auth/logout":
+            token = _extract_session_token(headers)
+            self.auth_store.logout_session(token)
+            return _json_response(
+                HTTPStatus.OK,
+                {"ok": True},
+                extra_headers={"Set-Cookie": _session_cookie_header("", max_age=0)},
+            )
+
+        if path == "/api/admin/users":
+            _, err = self._require_user(headers, admin_only=True)
+            if err is not None:
+                return err
+            try:
+                user_dict, plain_pw = self.auth_store.create_user(
+                    user_id=body.get("user_id"),
+                    company_website=str(body.get("company_website") or ""),
+                    email=str(body.get("email") or ""),
+                    full_name=str(body.get("full_name") or ""),
+                    password=body.get("password"),
+                    special_access=bool(body.get("special_access", False)),
+                    source="admin_portal",
+                )
+            except ValueError as exc:
+                return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            synced, sync_err = self.sheets_sync.push_user_to_sheet(user_dict, plain_password=plain_pw)
+            refreshed = self.auth_store.get_user(user_dict["user_id"]) or user_dict
+            return _json_response(
+                HTTPStatus.CREATED,
+                {
+                    "ok": True,
+                    "user": refreshed,
+                    "generated_password": plain_pw,
+                    "sheet_synced": synced,
+                    "sheet_error": sync_err,
+                },
+            )
+
+        if len(parts) == 5 and parts[0] == "api" and parts[1] == "admin" and parts[2] == "users":
+            _, err = self._require_user(headers, admin_only=True)
+            if err is not None:
+                return err
+            target_uid, action = parts[3], parts[4]
+            if action == "update":
+                try:
+                    updated = self.auth_store.update_user(
+                        target_uid,
+                        special_access=body.get("special_access") if "special_access" in body else None,
+                        is_active=body.get("is_active") if "is_active" in body else None,
+                        company_website=body.get("company_website") if "company_website" in body else None,
+                        email=body.get("email") if "email" in body else None,
+                        full_name=body.get("full_name") if "full_name" in body else None,
+                    )
+                except KeyError as exc:
+                    return _json_response(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                except ValueError as exc:
+                    return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                synced, sync_err = self.sheets_sync.push_user_to_sheet(updated)
+                refreshed = self.auth_store.get_user(target_uid) or updated
+                return _json_response(
+                    HTTPStatus.OK,
+                    {"ok": True, "user": refreshed, "sheet_synced": synced, "sheet_error": sync_err},
+                )
+            if action == "grant-run":
+                try:
+                    updated = self.auth_store.grant_extra_run(target_uid, extra=int(body.get("extra") or 1))
+                except KeyError as exc:
+                    return _json_response(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                return _json_response(HTTPStatus.OK, {"ok": True, "user": updated})
+            if action == "reset-password":
+                try:
+                    updated, plain_pw = self.auth_store.reset_password(
+                        target_uid, new_password=body.get("password")
+                    )
+                except KeyError as exc:
+                    return _json_response(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                except ValueError as exc:
+                    return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                synced, sync_err = self.sheets_sync.push_user_to_sheet(updated, plain_password=plain_pw)
+                refreshed = self.auth_store.get_user(target_uid) or updated
+                return _json_response(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "user": refreshed,
+                        "generated_password": plain_pw,
+                        "sheet_synced": synced,
+                        "sheet_error": sync_err,
+                    },
+                )
+
+        if len(parts) == 5 and parts[0] == "api" and parts[1] == "admin" and parts[2] == "delivery-queue" and parts[4] == "status":
+            _, err = self._require_user(headers, admin_only=True)
+            if err is not None:
+                return err
+            run_id = parts[3]
+            if not _RUN_ID_RE.match(run_id):
+                return _json_response(HTTPStatus.BAD_REQUEST, {"error": "Invalid run_id"})
+            try:
+                item = self.auth_store.update_delivery_status(
+                    run_id,
+                    str(body.get("delivery_status") or "").strip(),  # type: ignore[arg-type]
+                    admin_notes=body.get("admin_notes") if "admin_notes" in body else None,
+                )
+            except KeyError as exc:
+                return _json_response(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            except ValueError as exc:
+                return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return _json_response(HTTPStatus.OK, {"ok": True, "item": item})
+
+        if path == "/api/admin/sheets/sync":
+            _, err = self._require_user(headers, admin_only=True)
+            if err is not None:
+                return err
+            sync_res = self.sheets_sync.sync_once()
+            return _json_response(HTTPStatus.OK, sync_res)
+
         if path == "/api/analyze-url":
+            user, err = self._require_user(headers)
+            if err is not None:
+                return err
             url = str(body.get("url") or "").strip()
             if not url.startswith(("http://", "https://")):
                 return _json_response(
@@ -430,12 +781,21 @@ class WebApp:
                     url=url,
                     run_id=run_id,
                     mode_override=mode_override,
+                    owner_user_id=user["user_id"] if user is not None else None,
+                )
+            except QuotaExceededError as exc:
+                return _json_response(
+                    HTTPStatus.FORBIDDEN,
+                    {"error": str(exc), "code": "RUN_LIMIT_REACHED"},
                 )
             except (ValueError, FileNotFoundError) as exc:
                 return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return _json_response(HTTPStatus.ACCEPTED, job.model_dump())
 
         if path == "/api/runs":
+            _, err = self._require_user(headers, admin_only=True)
+            if err is not None:
+                return err
             url = str(body.get("url") or "").strip()
             if not url.startswith(("http://", "https://")):
                 return _json_response(
@@ -479,6 +839,9 @@ class WebApp:
             )
 
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "extract":
+            _, err = self._require_user(headers, admin_only=True)
+            if err is not None:
+                return err
             run_id = parts[2]
             if not _RUN_ID_RE.match(run_id):
                 return _json_response(HTTPStatus.BAD_REQUEST, {"error": "Invalid run_id"})
@@ -489,6 +852,9 @@ class WebApp:
             return _json_response(HTTPStatus.OK, {"ok": True, "qa_report": qa.model_dump()})
 
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "synthesize-rules":
+            _, err = self._require_user(headers, admin_only=True)
+            if err is not None:
+                return err
             run_id = parts[2]
             if not _RUN_ID_RE.match(run_id):
                 return _json_response(HTTPStatus.BAD_REQUEST, {"error": "Invalid run_id"})
@@ -512,6 +878,9 @@ class WebApp:
             )
 
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "analyze":
+            _, err = self._require_user(headers, admin_only=True)
+            if err is not None:
+                return err
             run_id = parts[2]
             if not _RUN_ID_RE.match(run_id):
                 return _json_response(HTTPStatus.BAD_REQUEST, {"error": "Invalid run_id"})
@@ -533,9 +902,14 @@ class WebApp:
             )
 
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "approvals":
+            user, err = self._require_user(headers)
+            if err is not None:
+                return err
             run_id = parts[2]
             if not _RUN_ID_RE.match(run_id):
                 return _json_response(HTTPStatus.BAD_REQUEST, {"error": "Invalid run_id"})
+            if not self._can_access_run(run_id, user):
+                return _json_response(HTTPStatus.FORBIDDEN, {"error": "Access denied to update this report"})
             ctx = RunContext(run_id=run_id, runs_root=self.runs_root)
             if not ctx.dashboard_data_path.exists():
                 return _json_response(HTTPStatus.NOT_FOUND, {"error": "Dashboard data not found for this run"})
@@ -574,11 +948,19 @@ def create_server(
         if (PACKAGE_ROOT / "tests" / "fixtures").exists()
         else None
     )
-    app = WebApp(runs_root=resolved_runs, fixtures_dir=resolved_fixtures)
+    app = WebApp(
+        runs_root=resolved_runs,
+        fixtures_dir=resolved_fixtures,
+        require_auth=True,
+        start_sheets_worker=True,
+    )
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
+
+        def _req_headers(self) -> dict[str, str]:
+            return {k.lower(): v for k, v in self.headers.items()}
 
         def _write(self, resp: tuple[int, str, bytes, dict[str, str]]) -> None:
             status, content_type, body, extra = resp
@@ -593,12 +975,12 @@ def create_server(
             self.wfile.write(body)
 
         def do_GET(self) -> None:  # noqa: N802
-            self._write(app.handle_get(self.path))
+            self._write(app.handle_get(self.path, headers=self._req_headers()))
 
         def do_POST(self) -> None:  # noqa: N802
             length = int(self.headers.get("Content-Length", "0") or 0)
             raw_body = self.rfile.read(length) if length > 0 else b""
-            self._write(app.handle_post(self.path, raw_body))
+            self._write(app.handle_post(self.path, raw_body, headers=self._req_headers()))
 
     return ThreadingHTTPServer((host, port), Handler)
 

@@ -8,7 +8,10 @@ import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from darkdata_scraper.web.auth_store import AuthStore
 
 from urllib.parse import urlparse
 
@@ -64,9 +67,14 @@ class AgentNodeState(BaseModel):
     detail_text: str = ""
 
 
+class QuotaExceededError(ValueError):
+    """Raised when a standard user exceeds their configured analysis limit."""
+
+
 class ScrapeJobState(BaseModel):
     job_id: str
     run_id: str
+    owner_user_id: str | None = None
     kind: Literal["scrape", "analyze", "full"] = "scrape"
     url: str = ""
     mode: str = "live"
@@ -162,9 +170,15 @@ def resolve_rules_path(rules_name: str | None) -> Path | None:
 class JobManager:
     """Thread-safe manager executing Phase 1 pipeline jobs in background threads."""
 
-    def __init__(self, runs_root: Path, fixtures_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        runs_root: Path,
+        fixtures_dir: Path | None = None,
+        auth_store: "AuthStore | None" = None,
+    ) -> None:
         self.runs_root = runs_root
         self.fixtures_dir = fixtures_dir
+        self.auth_store = auth_store
         self._lock = threading.Lock()
         self._io_lock = threading.Lock()
         self._jobs: dict[str, ScrapeJobState] = {}
@@ -357,6 +371,8 @@ class JobManager:
 
         self._update_job(job_id, status="running", current_stage="discover")
         self._set_stage(job_id, "discover", "running")
+        if self.auth_store is not None:
+            self.auth_store.update_run_record(run_ctx.run_id, status="running")
         self._append_log(job_id, "discover", f"Initialized run workspace: {run_ctx.run_id}")
 
         cost_tracker = RunCostTracker(run_ctx)
@@ -651,6 +667,7 @@ class JobManager:
         url: str,
         run_id: str | None = None,
         mode_override: str | None = None,
+        owner_user_id: str | None = None,
     ) -> ScrapeJobState:
         """Launch unified Phase 1 -> Phase 2 customer workflow using configs/app_config.yaml."""
         app_cfg = load_app_config()
@@ -663,9 +680,25 @@ class JobManager:
         job_id = uuid.uuid4().hex[:12]
         domain, pretty_name = _guess_retailer_from_url(url)
 
+        if self.auth_store is not None and owner_user_id:
+            allowed, reason = self.auth_store.reserve_run_slot(
+                owner_user_id=owner_user_id,
+                run_id=run_ctx.run_id,
+                job_id=job_id,
+                input_url=url,
+                domain=domain,
+                retailer_name=pretty_name,
+            )
+            if not allowed:
+                raise QuotaExceededError(
+                    reason
+                    or "You have reached your analysis limit. Please contact our admin team for additional access."
+                )
+
         job = ScrapeJobState(
             job_id=job_id,
             run_id=run_ctx.run_id,
+            owner_user_id=owner_user_id,
             kind="full",
             url=url,
             mode=effective_mode,
@@ -713,6 +746,8 @@ class JobManager:
 
         self._update_job(job_id, status="running", current_stage="discover")
         self._set_stage(job_id, "discover", "running")
+        if self.auth_store is not None:
+            self.auth_store.update_run_record(run_ctx.run_id, status="running")
         self._append_log(
             job_id,
             "discover",
@@ -1092,6 +1127,14 @@ class JobManager:
                     "pilot_lift": dataset.summary_metrics.get("pilot_lift"),
                 },
             )
+            if self.auth_store is not None:
+                self.auth_store.update_run_record(
+                    run_ctx.run_id,
+                    status="completed",
+                    retailer_name=dataset.meta.retailer_name,
+                    domain=dataset.meta.domain,
+                    category_name=dataset.meta.category_name,
+                )
         except Exception as exc:
             err_msg = str(exc)
             snap = self.get_job(job_id) or job
@@ -1109,6 +1152,18 @@ class JobManager:
                 agent_id=snap.active_agent,
                 internal_reason=err_msg,
             )
+            if self.auth_store is not None:
+                self.auth_store.update_run_record(run_ctx.run_id, status="assisted_followup")
+                self.auth_store.record_delivery_queue_item(
+                    run_id=run_ctx.run_id,
+                    job_id=job_id,
+                    owner_user_id=snap.owner_user_id,
+                    input_url=snap.url,
+                    domain=str(snap.retailer_preview.get("domain") or ""),
+                    retailer_name=str(snap.retailer_preview.get("retailer_name") or ""),
+                    stopped_at_stage=cur,
+                    internal_reason=err_msg,
+                )
             if cur in snap.stages:
                 self._set_stage(job_id, cur, "failed", {"team_followup": True})
             self._update_agent(
@@ -1120,9 +1175,14 @@ class JobManager:
             self._update_job(job_id, status="failed", team_followup=True, error=None, logs=[])
         finally:
             try:
-                cost_tracker.write_reports(
+                cost_rep = cost_tracker.write_reports(
                     run_status=final_status,
                     sample_size=sample_size_for_cost,
                 )
+                if self.auth_store is not None and cost_rep is not None:
+                    self.auth_store.update_run_record(
+                        run_ctx.run_id,
+                        cost_usd=cost_rep.totals.total_cost_usd,
+                    )
             except Exception:
                 pass
