@@ -1,0 +1,160 @@
+domain: asos.com
+generated_by_model: gpt-6.2-sol
+generated_at: '2026-12-08T11:49:12.406498+00:00'
+notes: ASOS belt PDP uses test-ID selectors, Product JSON-LD, and inline product state;
+  no structured spec rows, colour swatches, or review totals are shown in the sample.
+spec_kv_rules: []
+fields:
+  product_name:
+    sources:
+    - type: css
+      selector: '#pdp-react-critical-app h1'
+    - type: json_ld
+      path: Product.name
+    transforms:
+    - strip
+    - normalize_whitespace
+  brand:
+    sources:
+    - type: json_ld
+      path: Product.brand.name
+    - type: script_json
+      regex: window\.asos\.pdp\.config\.product\s*=\s*(\{[\s\S]*?\})\s*;\s*(?=window\.asos\.pdp\.config\.)
+      path: brandName
+    transforms:
+    - strip
+    - normalize_whitespace
+  sku:
+    sources:
+    - type: json_ld
+      path: Product.sku
+    - type: script_json
+      regex: window\.asos\.pdp\.config\.product\s*=\s*(\{[\s\S]*?\})\s*;\s*(?=window\.asos\.pdp\.config\.)
+      path: productCode
+    transforms:
+    - strip
+  price:
+    sources:
+    - type: css
+      selector: '[data-testid=''product-price''] [data-testid=''current-price'']'
+    - type: json_ld
+      path: Product.offers.0.price
+    transforms:
+    - parse_float
+  original_price:
+    sources:
+    - type: css
+      selector: '[data-testid=''product-price''] [data-testid=''previous-price'']'
+    transforms:
+    - parse_float
+  currency:
+    sources:
+    - type: json_ld
+      path: Product.offers.0.priceCurrency
+    - type: css
+      selector: '[data-testid=''product-price''] [data-testid=''current-price'']'
+    transforms:
+    - parse_currency
+  colour:
+    sources:
+    - type: css
+      selector: '[data-testid=''productColour''] > span:nth-of-type(2)'
+    - type: json_ld
+      path: Product.color
+    transforms:
+    - strip
+    - normalize_whitespace
+  sizes:
+    sources:
+    - type: css_all
+      selector: '#variantSelector option[data-testid^=''size-''][aria-label]'
+      attr: aria-label
+    - type: css_all
+      selector: '[data-testid=''variant-selector''] select option[data-testid^=''size-'']'
+    transforms:
+    - dedupe_list
+  available_colours:
+    sources:
+    - type: css_all
+      selector: '[data-testid=''productColour''] > span:nth-of-type(2)'
+    transforms:
+    - dedupe_list
+  material_composition:
+    sources:
+    - type: regex
+      pattern: '(?i)"aboutMe"\s*:\s*"(?:[^"\\]|\\.)*?\b((?:main(?: fabric| material)?|body|upper|shell|outer|lining|composition|material|fabric)\s*:\s*[^"<>]*?\d(?:[.,]\d+)?\s*%[^"<>]*?)(?:\s*\.?\s*)(?=<br\s*/?>|")'
+    transforms:
+    - strip
+    - normalize_whitespace
+  care_instructions:
+    sources:
+    - type: script_json
+      regex: window\.asos\.pdp\.config\.product\s*=\s*(\{[\s\S]*?\})\s*;\s*(?=window\.asos\.pdp\.config\.)
+      path: careInfo
+    transforms:
+    - strip
+    - normalize_whitespace
+  description:
+    sources:
+    - type: json_ld
+      path: Product.description
+    - type: css
+      selector: '#productDescriptionDetails > div > div:first-child'
+    transforms:
+    - strip
+    - normalize_whitespace
+  about_product:
+    sources:
+    - type: css
+      selector: '#productDescriptionDetails > div > p + div ~ div:has(> br)'
+    - type: script_json
+      regex: window\.asos\.pdp\.config\.product\s*=\s*(\{[\s\S]*?\})\s*;\s*(?=window\.asos\.pdp\.config\.)
+      path: aboutMe
+    transforms:
+    - strip
+    - normalize_whitespace
+  size_and_fit:
+    sources:
+    - type: script_json
+      regex: window\.asos\.pdp\.config\.product\s*=\s*(\{[\s\S]*?\})\s*;\s*(?=window\.asos\.pdp\.config\.)
+      path: sizeAndFit
+    transforms:
+    - strip
+    - normalize_whitespace
+  retailer_product_type:
+    sources:
+    - type: script_json
+      regex: window\.asos\.pdp\.config\.product\s*=\s*(\{[\s\S]*?\})\s*;\s*(?=window\.asos\.pdp\.config\.)
+      path: productType.name
+    transforms:
+    - strip
+    - normalize_whitespace
+  rating:
+    sources:
+    - type: json_ld
+      path: Product.aggregateRating.ratingValue
+    - type: css
+      selector: '#chrome-app-container [itemprop=''aggregateRating''] meta[itemprop=''ratingValue'']'
+      attr: content
+    transforms:
+    - parse_float
+  review_count:
+    sources:
+    - type: json_ld
+      path: Product.aggregateRating.reviewCount
+    - type: css
+      selector: '#chrome-app-container [itemprop=''aggregateRating''] meta[itemprop=''reviewCount'']'
+      attr: content
+    transforms:
+    - parse_float
+  gallery_images:
+    sources:
+    - type: css_all
+      selector: '[data-testid=''imageGallery''] img[data-testid=''zoomableImage''][src]'
+      attr: src
+    - type: css_all
+      selector: '[data-testid=''heroThumbnails''] img[src]'
+      attr: src
+    transforms:
+    - absolute_url
+    - dedupe_list

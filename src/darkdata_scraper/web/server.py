@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
+import time
 from datetime import datetime, timezone
 from http import HTTPStatus
 from http.cookies import SimpleCookie
@@ -227,6 +229,38 @@ def _json_response(
 
 _SESSION_COOKIE_NAME = "dds_session"
 _SESSION_MAX_AGE = 7 * 24 * 3600
+_EMAIL_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
+_SIGNUP_RATE_LIMIT = 5
+_SIGNUP_RATE_WINDOW_SECONDS = 3600
+
+
+def _is_self_signup_enabled() -> bool:
+    val = (os.environ.get("ENABLE_SELF_SIGNUP") or "true").strip().lower()
+    return val not in {"false", "0", "no", "off"}
+
+
+def _validate_company_website(raw: str) -> str:
+    val = (raw or "").strip()
+    if not val or any(ch.isspace() for ch in val):
+        raise ValueError("Please enter a valid company website.")
+    candidate = val if "://" in val else f"https://{val}"
+    parsed = urlparse(candidate)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc or "." not in parsed.netloc:
+        raise ValueError("Please enter a valid company website (e.g. https://company.com).")
+    host = parsed.netloc.split(":")[0]
+    if not host or host.startswith(".") or host.endswith("."):
+        raise ValueError("Please enter a valid company website (e.g. https://company.com).")
+    return candidate
+
+
+def _extract_client_ip(headers: dict[str, str] | None, fallback_ip: str = "local") -> str:
+    if headers:
+        for k, v in headers.items():
+            if k.lower() == "x-forwarded-for" and v:
+                first = v.split(",")[0].strip()
+                if first:
+                    return first
+    return (fallback_ip or "local").strip() or "local"
 
 
 def _extract_session_token(headers: dict[str, str] | None) -> str | None:
@@ -284,6 +318,20 @@ class WebApp:
             fixtures_dir=fixtures_dir,
             auth_store=self.auth_store,
         )
+        self._signup_lock = threading.Lock()
+        self._signup_attempts: dict[str, list[float]] = {}
+
+    def _check_signup_rate_limit(self, client_ip: str) -> bool:
+        now = time.monotonic()
+        cutoff = now - _SIGNUP_RATE_WINDOW_SECONDS
+        with self._signup_lock:
+            recent = [ts for ts in self._signup_attempts.get(client_ip, []) if ts > cutoff]
+            if len(recent) >= _SIGNUP_RATE_LIMIT:
+                self._signup_attempts[client_ip] = recent
+                return False
+            recent.append(now)
+            self._signup_attempts[client_ip] = recent
+            return True
 
     def _current_user(self, headers: dict[str, str] | None) -> dict[str, Any] | None:
         token = _extract_session_token(headers)
@@ -363,6 +411,7 @@ class WebApp:
                     "auth_required": self.require_auth,
                     "user": user,
                     "support_contact_email": (os.environ.get("SUPPORT_CONTACT_EMAIL") or "").strip(),
+                    "self_signup_enabled": _is_self_signup_enabled(),
                 },
             )
 
@@ -614,6 +663,7 @@ class WebApp:
         raw_path: str,
         raw_body: bytes,
         headers: dict[str, str] | None = None,
+        client_ip: str = "local",
     ) -> tuple[int, str, bytes, dict[str, str]]:
         path = urlparse(raw_path).path
         parts = [unquote(p) for p in path.strip("/").split("/") if p]
@@ -652,6 +702,82 @@ class WebApp:
                 HTTPStatus.OK,
                 {"ok": True},
                 extra_headers={"Set-Cookie": _session_cookie_header("", max_age=0)},
+            )
+
+        if path == "/api/auth/signup":
+            if not _is_self_signup_enabled():
+                return _json_response(
+                    HTTPStatus.FORBIDDEN,
+                    {"error": "Self-service sign-up is currently disabled.", "code": "SIGNUP_DISABLED"},
+                )
+            honeypot = str(body.get("website_confirm") or "").strip()
+            submitted_email = str(body.get("email") or "").strip()
+            if honeypot:
+                return _json_response(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "email": submitted_email,
+                        "message": "Thank you for signing up. You will receive an email containing your login details shortly.",
+                    },
+                )
+            resolved_ip = _extract_client_ip(headers, client_ip)
+            if not self._check_signup_rate_limit(resolved_ip):
+                return _json_response(
+                    HTTPStatus.TOO_MANY_REQUESTS,
+                    {
+                        "error": "Too many sign-up attempts from this network. Please try again later.",
+                        "code": "RATE_LIMITED",
+                    },
+                )
+            full_name = str(body.get("full_name") or "").strip()
+            if len(full_name) < 2:
+                return _json_response(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "Please enter your full name."},
+                )
+            if not _EMAIL_RE.match(submitted_email):
+                return _json_response(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "Please enter a valid work email address."},
+                )
+            try:
+                company_website = _validate_company_website(str(body.get("company_website") or ""))
+            except ValueError as exc:
+                return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            if self.auth_store.find_user_by_email(submitted_email) is not None:
+                return _json_response(
+                    HTTPStatus.CONFLICT,
+                    {
+                        "error": "An account with this email already exists. Please sign in or contact our team if you need your login details.",
+                        "code": "EMAIL_EXISTS",
+                    },
+                )
+
+            try:
+                user_dict, plain_pw = self.auth_store.create_user(
+                    company_website=company_website,
+                    email=submitted_email,
+                    full_name=full_name,
+                    special_access=False,
+                    source="self_signup",
+                    sheet_sync_pending=True,
+                )
+            except ValueError as exc:
+                return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+            self.sheets_sync.push_user_to_sheet(user_dict, plain_password=plain_pw)
+            return _json_response(
+                HTTPStatus.CREATED,
+                {
+                    "ok": True,
+                    "email": submitted_email,
+                    "message": (
+                        f"Thank you for signing up. You will receive an email at {submitted_email} "
+                        "containing your login details shortly."
+                    ),
+                },
             )
 
         if path == "/api/admin/users":
@@ -980,7 +1106,15 @@ def create_server(
         def do_POST(self) -> None:  # noqa: N802
             length = int(self.headers.get("Content-Length", "0") or 0)
             raw_body = self.rfile.read(length) if length > 0 else b""
-            self._write(app.handle_post(self.path, raw_body, headers=self._req_headers()))
+            remote_ip = self.client_address[0] if self.client_address else "local"
+            self._write(
+                app.handle_post(
+                    self.path,
+                    raw_body,
+                    headers=self._req_headers(),
+                    client_ip=remote_ip,
+                )
+            )
 
     return ThreadingHTTPServer((host, port), Handler)
 

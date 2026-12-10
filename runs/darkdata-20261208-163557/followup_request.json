@@ -1,0 +1,13 @@
+{
+  "timestamp": "2026-12-08T11:07:28.409811+00:00",
+  "run_id": "darkdata-20261208-163557",
+  "job_id": "478bfae5c5b3",
+  "input_url": "https://www.bloomingdales.com/shop/womens-apparel/sweaters?id=12374",
+  "domain": "bloomingdales.com",
+  "retailer_name": "Bloomingdales",
+  "stopped_at_stage": "discover",
+  "stopped_at_agent": "scout",
+  "overall_progress_pct": 5,
+  "internal_reason": "Failed to fetch initial listing page https://www.bloomingdales.com/shop/womens-apparel/sweaters?id=12374: proxy gateway answered HTTP 502 (machines tried: MOB-PERLZ-LP654, MOB-PERLZ-LP464, MOB-PERLZ-LP713)",
+  "status": "pending_team_followup"
+}

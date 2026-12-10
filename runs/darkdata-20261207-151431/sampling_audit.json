@@ -1,0 +1,504 @@
+{
+  "captured_at": "2026-12-07T09:59:51.267824+00:00",
+  "category_url": "https://www.asos.com/women/shoes/boots/cat/?cid=6455",
+  "resolved_sorted_url": "https://www.asos.com/women/shoes/boots/cat/?cid=6455",
+  "sort_source": "default_order",
+  "core_product_types": [],
+  "max_per_brand": 3,
+  "raw_items_crawled": 2268,
+  "duplicates_removed_by_product_id": 5,
+  "n": 2263,
+  "c": 452,
+  "targets": [
+    {
+      "sample_index": 1,
+      "rank": 1,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 2,
+      "rank": 46,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 3,
+      "rank": 91,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 4,
+      "rank": 136,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 5,
+      "rank": 181,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 6,
+      "rank": 226,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 7,
+      "rank": 271,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 8,
+      "rank": 316,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 9,
+      "rank": 361,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 10,
+      "rank": 406,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 11,
+      "rank": 453,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 12,
+      "rank": 573,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 13,
+      "rank": 693,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 14,
+      "rank": 813,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 15,
+      "rank": 933,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 16,
+      "rank": 1053,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 17,
+      "rank": 1173,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 18,
+      "rank": 1293,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 19,
+      "rank": 1413,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 20,
+      "rank": 1533,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 21,
+      "rank": 1653,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 22,
+      "rank": 1773,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 23,
+      "rank": 1893,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 24,
+      "rank": 2013,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 25,
+      "rank": 2133,
+      "segment": "Long tail"
+    }
+  ],
+  "picks": [
+    {
+      "sample_index": 1,
+      "target_rank": 1,
+      "picked_rank": 1,
+      "segment": "Best seller",
+      "product_id": "210907050",
+      "url": "https://www.asos.com/asos-design/asos-design-alma-real-leather-smart-flat-ankle-boots-in-black/prd/210907050",
+      "brand_raw": null,
+      "brand_canonical": "asos design",
+      "style_key": "alma real leather smart flat ankle boots",
+      "product_type": "Home · Women · Shoes · ASOS DESIGN Alma real leather smart flat ankle boots in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 2,
+      "target_rank": 46,
+      "picked_rank": 46,
+      "segment": "Best seller",
+      "product_id": "210779744",
+      "url": "https://www.asos.com/asos-design/asos-design-raul-heeled-western-ankle-boots-in-black/prd/210779744",
+      "brand_raw": null,
+      "brand_canonical": "asos design",
+      "style_key": "raul heeled western ankle boots",
+      "product_type": "Home · Women · Shoes · ASOS DESIGN Raul heeled western ankle boots in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 3,
+      "target_rank": 91,
+      "picked_rank": 91,
+      "segment": "Best seller",
+      "product_id": "211087362",
+      "url": "https://www.asos.com/topshop/topshop-lillian-chunky-ankle-boot-in-black/prd/211087362",
+      "brand_raw": null,
+      "brand_canonical": "topshop",
+      "style_key": "lillian chunky ankle boot",
+      "product_type": "Home · Women · Shoes · Topshop Lillian chunky ankle boot in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 4,
+      "target_rank": 136,
+      "picked_rank": 136,
+      "segment": "Best seller",
+      "product_id": "211512559",
+      "url": "https://www.asos.com/stradivarius/stradivarius-black-block-heel-high-boots-in-black/prd/211512559",
+      "brand_raw": null,
+      "brand_canonical": "stradivarius",
+      "style_key": "block heel high boots",
+      "product_type": "Home · Women · Shoes · Stradivarius Black block heel high boots in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 5,
+      "target_rank": 181,
+      "picked_rank": 181,
+      "segment": "Best seller",
+      "product_id": "211617143",
+      "url": "https://www.asos.com/river-island/river-island-point-toe-heeled-ankle-boots-in-black/prd/211617143",
+      "brand_raw": null,
+      "brand_canonical": "river island",
+      "style_key": "point toe heeled ankle boots",
+      "product_type": "Home · Women · Shoes · River Island Point toe heeled ankle boots in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 6,
+      "target_rank": 226,
+      "picked_rank": 226,
+      "segment": "Best seller",
+      "product_id": "210705788",
+      "url": "https://www.asos.com/london-rebel/london-rebel-paloma-refined-riding-boots-in-brown/prd/210705788",
+      "brand_raw": null,
+      "brand_canonical": "london rebel",
+      "style_key": "paloma refined riding boots",
+      "product_type": "Home · Women · Shoes · London Rebel Paloma refined riding boots in brown",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 7,
+      "target_rank": 271,
+      "picked_rank": 271,
+      "segment": "Best seller",
+      "product_id": "211525385",
+      "url": "https://www.asos.com/buffalo/buffalo-pull-on-platform-boots-in-black/prd/211525385",
+      "brand_raw": null,
+      "brand_canonical": "buffalo",
+      "style_key": "pull on platform boots",
+      "product_type": "Home · Women · Shoes · Buffalo pull-on platform boots in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 8,
+      "target_rank": 316,
+      "picked_rank": 316,
+      "segment": "Best seller",
+      "product_id": "210907374",
+      "url": "https://www.asos.com/asos-design/asos-design-castiel-real-leather-kitten-heel-pull-on-knee-boots-in-chocolate-croc/prd/210907374",
+      "brand_raw": null,
+      "brand_canonical": "asos design",
+      "style_key": "castiel real leather kitten heel pull on knee boots in croc",
+      "product_type": "Home · Women · Shoes · ASOS DESIGN Castiel real leather kitten heel pull on knee boots in chocolate croc",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 9,
+      "target_rank": 361,
+      "picked_rank": 361,
+      "segment": "Best seller",
+      "product_id": "211071050",
+      "url": "https://www.asos.com/public-desire/public-desire-trench-riding-boots-in-brown-suedette/prd/211071050",
+      "brand_raw": null,
+      "brand_canonical": "public desire",
+      "style_key": "trench riding boots in suedette",
+      "product_type": "Home · Women · Shoes · Public Desire Trench riding boots in brown suedette",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 10,
+      "target_rank": 406,
+      "picked_rank": 406,
+      "segment": "Best seller",
+      "product_id": "211578967",
+      "url": "https://www.asos.com/bershka/bershka-trouser-heel-boots-in-black/prd/211578967",
+      "brand_raw": null,
+      "brand_canonical": "bershka",
+      "style_key": "trouser heel boots",
+      "product_type": "Home · Women · Shoes · Bershka Trouser heel boots in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 11,
+      "target_rank": 453,
+      "picked_rank": 453,
+      "segment": "Long tail",
+      "product_id": "211525447",
+      "url": "https://www.asos.com/buffalo/buffalo-dione-chelsea-boots-in-black/prd/211525447",
+      "brand_raw": null,
+      "brand_canonical": "buffalo",
+      "style_key": "dione chelsea boots",
+      "product_type": "Home · Women · Shoes · Buffalo Dione Chelsea boots in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 12,
+      "target_rank": 573,
+      "picked_rank": 574,
+      "segment": "Long tail",
+      "product_id": "211762482",
+      "url": "https://www.asos.com/simmi-shoes/simmi-shoes-dixee-ruched-foldover-pixie-boots-in-taupe-suedette/prd/211762482",
+      "brand_raw": null,
+      "brand_canonical": "simmi shoes",
+      "style_key": "dixee ruched foldover pixie boots in suedette",
+      "product_type": "Home · Women · Shoes · SIMMI Shoes Dixee ruched foldover pixie boots in taupe suedette",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 13,
+      "target_rank": 693,
+      "picked_rank": 693,
+      "segment": "Long tail",
+      "product_id": "211329577",
+      "url": "https://www.asos.com/topshop/topshop-luca-sporty-knee-high-boot-in-black/prd/211329577",
+      "brand_raw": null,
+      "brand_canonical": "topshop",
+      "style_key": "luca sporty knee high boot",
+      "product_type": "Home · Women · Shoes · Topshop Luca sporty knee high boot in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 14,
+      "target_rank": 813,
+      "picked_rank": 814,
+      "segment": "Long tail",
+      "product_id": "211226691",
+      "url": "https://www.asos.com/adidas-originals/adidas-originals-rainboot-wellies-in-black/prd/211226691",
+      "brand_raw": null,
+      "brand_canonical": "adidas originals",
+      "style_key": "rainboot wellies",
+      "product_type": "Home · Women · Shoes · adidas Originals Rainboot wellies in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 15,
+      "target_rank": 933,
+      "picked_rank": 933,
+      "segment": "Long tail",
+      "product_id": "210570269",
+      "url": "https://www.asos.com/steve-madden/steve-madden-vlora-knee-boots-in-brown-suede/prd/210570269",
+      "brand_raw": null,
+      "brand_canonical": "steve madden",
+      "style_key": "vlora knee boots in suede",
+      "product_type": "Home · Women · Shoes · Steve Madden Vlora knee boots in brown suede",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 16,
+      "target_rank": 1053,
+      "picked_rank": 1053,
+      "segment": "Long tail",
+      "product_id": "211410033",
+      "url": "https://www.asos.com/mango/mango-teen-sleek-chelsea-boot-in-black/prd/211410033",
+      "brand_raw": null,
+      "brand_canonical": "mango",
+      "style_key": "teen sleek chelsea boot",
+      "product_type": "Home · Women · Shoes · Mango Teen sleek chelsea boot in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 17,
+      "target_rank": 1173,
+      "picked_rank": 1173,
+      "segment": "Long tail",
+      "product_id": "211959576",
+      "url": "https://www.asos.com/regatta/regatta-waterproof-harper-cosy-ii-wellingtons-in-leopard-print/prd/211959576",
+      "brand_raw": null,
+      "brand_canonical": "regatta",
+      "style_key": "waterproof harper cosy ii wellingtons in print",
+      "product_type": "Home · Women · Shoes · Regatta Waterproof harper cosy ii wellingtons in leopard print",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 18,
+      "target_rank": 1293,
+      "picked_rank": 1293,
+      "segment": "Long tail",
+      "product_id": "211256480",
+      "url": "https://www.asos.com/dr-martens/dr-martens-1460-zip-crazy-horse-leather-boots-in-cherry-red/prd/211256480",
+      "brand_raw": null,
+      "brand_canonical": "dr martens",
+      "style_key": "1460 zip crazy horse leather boots in cherry",
+      "product_type": "Home · Women · Shoes · Dr Martens 1460 Zip crazy horse leather boots in cherry red",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 19,
+      "target_rank": 1413,
+      "picked_rank": 1413,
+      "segment": "Long tail",
+      "product_id": "211071309",
+      "url": "https://www.asos.com/public-desire/public-desire-rocky-foldover-square-toe-knee-boots-in-black/prd/211071309",
+      "brand_raw": null,
+      "brand_canonical": "public desire",
+      "style_key": "rocky foldover square toe knee boots",
+      "product_type": "Home · Women · Shoes · Public Desire Rocky foldover square toe knee boots in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 20,
+      "target_rank": 1533,
+      "picked_rank": 1533,
+      "segment": "Long tail",
+      "product_id": "210705804",
+      "url": "https://www.asos.com/london-rebel/london-rebel-phoebe-chunky-chelsea-boot-wellies-in-black/prd/210705804",
+      "brand_raw": null,
+      "brand_canonical": "london rebel",
+      "style_key": "phoebe chunky chelsea boot wellies",
+      "product_type": "Home · Women · Shoes · London Rebel Phoebe chunky chelsea boot wellies in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 21,
+      "target_rank": 1653,
+      "picked_rank": 1653,
+      "segment": "Long tail",
+      "product_id": "12031586",
+      "url": "https://www.asos.com/kickers/kickers-kick-hi-core-navy-blue-leather-hi-top-flat-boots/prd/12031586",
+      "brand_raw": null,
+      "brand_canonical": "kickers",
+      "style_key": "kick hi core leather hi top flat boots",
+      "product_type": "Home · Women · Shoes · Kickers Kick Hi Core navy blue leather hi top flat boots",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 22,
+      "target_rank": 1773,
+      "picked_rank": 1773,
+      "segment": "Long tail",
+      "product_id": "212109777",
+      "url": "https://www.asos.com/carvela/carvela-boulder-super-high-knee-boots-in-black/prd/212109777",
+      "brand_raw": null,
+      "brand_canonical": "carvela",
+      "style_key": "boulder super high knee boots",
+      "product_type": "Home · Women · Shoes · Carvela Boulder super high knee boots in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 23,
+      "target_rank": 1893,
+      "picked_rank": 1894,
+      "segment": "Long tail",
+      "product_id": "208384553",
+      "url": "https://www.asos.com/sorel/sorel-whitney-iii-mid-winter-boots-in-black-and-cream/prd/208384553",
+      "brand_raw": null,
+      "brand_canonical": "sorel",
+      "style_key": "whitney iii mid winter boots in and",
+      "product_type": "Home · Women · Shoes · Sorel Whitney Iii Mid winter boots in black and cream",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 24,
+      "target_rank": 2013,
+      "picked_rank": 2014,
+      "segment": "Long tail",
+      "product_id": "209200280",
+      "url": "https://www.asos.com/dia-studios/dia-studios-cowboy-western-boots-in-brown/prd/209200280",
+      "brand_raw": null,
+      "brand_canonical": "dia studios",
+      "style_key": "cowboy western boots",
+      "product_type": "Home · Women · Shoes · DIA Studios Cowboy western boots in brown",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 25,
+      "target_rank": 2133,
+      "picked_rank": 2133,
+      "segment": "Long tail",
+      "product_id": "210569184",
+      "url": "https://www.asos.com/seqwl-wide-fit/seqwl-wide-fit-latte-buckle-riding-boots-in-chocolate-brown/prd/210569184",
+      "brand_raw": null,
+      "brand_canonical": "seqwl",
+      "style_key": "wide fit latte buckle riding boots",
+      "product_type": "Home · Women · Shoes · SEQWL Wide Fit Latte buckle riding boots in chocolate brown",
+      "brand_cap_relaxed": false
+    }
+  ],
+  "skips": [
+    {
+      "target_sample_index": 12,
+      "target_rank": 573,
+      "skipped_rank": 573,
+      "product_id": "210808583",
+      "url": "https://www.asos.com/asos-design/asos-design-cedrick-chisel-toe-heeled-knee-boots-in-leopard-print/prd/210808583",
+      "rule": "5a_brand_cap",
+      "reason": "PDP brand 'asos design' already has 3/3 picks"
+    },
+    {
+      "target_sample_index": 14,
+      "target_rank": 813,
+      "skipped_rank": 813,
+      "product_id": "210892848",
+      "url": "https://www.asos.com/asos-design/asos-design-riven-premium-real-suede-wedge-slouch-boots-in-rust/prd/210892848",
+      "rule": "5a_brand_cap",
+      "reason": "PDP brand 'asos design' already has 3/3 picks"
+    },
+    {
+      "target_sample_index": 23,
+      "target_rank": 1893,
+      "skipped_rank": 1893,
+      "product_id": "208695536",
+      "url": "https://www.asos.com/asos-design/asos-design-amelia-leather-chunky-flat-ankle-boots-with-buckle-detail-in-black/prd/208695536",
+      "rule": "5a_brand_cap",
+      "reason": "PDP brand 'asos design' already has 3/3 picks"
+    },
+    {
+      "target_sample_index": 24,
+      "target_rank": 2013,
+      "skipped_rank": 2013,
+      "product_id": "208909104",
+      "url": "https://www.asos.com/asos-design/asos-design-kayla-slouch-chisel-toe-over-the-knee-boots-in-black-patent/prd/208909104",
+      "rule": "5a_brand_cap",
+      "reason": "PDP brand 'asos design' already has 3/3 picks"
+    }
+  ]
+}

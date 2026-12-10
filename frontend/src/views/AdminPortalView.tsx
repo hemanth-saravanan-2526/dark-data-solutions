@@ -663,8 +663,18 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                         </td>
                         <td className="px-4 py-3 align-middle">
                           <div className="flex flex-col gap-1">
-                            <span className="inline-flex w-fit rounded-[3px] bg-[#f2f3f5] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#4a5b6d]">
-                              {u.source === 'google_sheet' ? 'Landing Form' : 'Admin Portal'}
+                            <span
+                              className={`inline-flex w-fit rounded-[3px] px-1.5 py-0.5 text-[10.5px] font-semibold ${
+                                u.source === 'self_signup'
+                                  ? 'border border-[#ff7a00]/25 bg-[#fff7f2] text-[#d36500]'
+                                  : 'bg-[#f2f3f5] text-[#4a5b6d]'
+                              }`}
+                            >
+                              {u.source === 'google_sheet'
+                                ? 'Landing Form'
+                                : u.source === 'self_signup'
+                                  ? 'Login Sign-Up'
+                                  : 'Admin Portal'}
                             </span>
                             <span
                               className={`text-[11px] ${

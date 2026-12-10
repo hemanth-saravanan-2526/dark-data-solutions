@@ -1,0 +1,29 @@
+# run_id: darkdata-20261207-151431
+# input_url: https://www.asos.com/women/shoes/boots/cat/?cid=6455
+# resolved_sorted_url: https://www.asos.com/women/shoes/boots/cat/?cid=6455 (default_order)
+# N=2263, C=452, sampled=25, skips=4
+https://www.asos.com/asos-design/asos-design-alma-real-leather-smart-flat-ankle-boots-in-black/prd/210907050
+https://www.asos.com/asos-design/asos-design-raul-heeled-western-ankle-boots-in-black/prd/210779744
+https://www.asos.com/topshop/topshop-lillian-chunky-ankle-boot-in-black/prd/211087362
+https://www.asos.com/stradivarius/stradivarius-black-block-heel-high-boots-in-black/prd/211512559
+https://www.asos.com/river-island/river-island-point-toe-heeled-ankle-boots-in-black/prd/211617143
+https://www.asos.com/london-rebel/london-rebel-paloma-refined-riding-boots-in-brown/prd/210705788
+https://www.asos.com/buffalo/buffalo-pull-on-platform-boots-in-black/prd/211525385
+https://www.asos.com/asos-design/asos-design-castiel-real-leather-kitten-heel-pull-on-knee-boots-in-chocolate-croc/prd/210907374
+https://www.asos.com/public-desire/public-desire-trench-riding-boots-in-brown-suedette/prd/211071050
+https://www.asos.com/bershka/bershka-trouser-heel-boots-in-black/prd/211578967
+https://www.asos.com/buffalo/buffalo-dione-chelsea-boots-in-black/prd/211525447
+https://www.asos.com/simmi-shoes/simmi-shoes-dixee-ruched-foldover-pixie-boots-in-taupe-suedette/prd/211762482
+https://www.asos.com/topshop/topshop-luca-sporty-knee-high-boot-in-black/prd/211329577
+https://www.asos.com/adidas-originals/adidas-originals-rainboot-wellies-in-black/prd/211226691
+https://www.asos.com/steve-madden/steve-madden-vlora-knee-boots-in-brown-suede/prd/210570269
+https://www.asos.com/mango/mango-teen-sleek-chelsea-boot-in-black/prd/211410033
+https://www.asos.com/regatta/regatta-waterproof-harper-cosy-ii-wellingtons-in-leopard-print/prd/211959576
+https://www.asos.com/dr-martens/dr-martens-1460-zip-crazy-horse-leather-boots-in-cherry-red/prd/211256480
+https://www.asos.com/public-desire/public-desire-rocky-foldover-square-toe-knee-boots-in-black/prd/211071309
+https://www.asos.com/london-rebel/london-rebel-phoebe-chunky-chelsea-boot-wellies-in-black/prd/210705804
+https://www.asos.com/kickers/kickers-kick-hi-core-navy-blue-leather-hi-top-flat-boots/prd/12031586
+https://www.asos.com/carvela/carvela-boulder-super-high-knee-boots-in-black/prd/212109777
+https://www.asos.com/sorel/sorel-whitney-iii-mid-winter-boots-in-black-and-cream/prd/208384553
+https://www.asos.com/dia-studios/dia-studios-cowboy-western-boots-in-brown/prd/209200280
+https://www.asos.com/seqwl-wide-fit/seqwl-wide-fit-latte-buckle-riding-boots-in-chocolate-brown/prd/210569184

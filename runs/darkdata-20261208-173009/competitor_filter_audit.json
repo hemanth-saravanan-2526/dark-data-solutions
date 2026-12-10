@@ -1,0 +1,246 @@
+{
+  "run_id": "darkdata-20261208-173009",
+  "discovery_mode": "llm_only",
+  "market": "UK",
+  "category_label": "women's boots",
+  "date_checked": "08 Dec 2026",
+  "competitor_count": 5,
+  "checked_count": 5,
+  "rows": [
+    {
+      "competitor": "schuh",
+      "url": "https://schuh.co.uk",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Shaft height",
+      "status": "Yes",
+      "filter_seen": "Boot style/height filter"
+    },
+    {
+      "competitor": "schuh",
+      "url": "https://schuh.co.uk",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Heel height",
+      "status": "Yes",
+      "filter_seen": "Heel height filter"
+    },
+    {
+      "competitor": "schuh",
+      "url": "https://schuh.co.uk",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Heel shape",
+      "status": "Yes",
+      "filter_seen": "Heel type filter"
+    },
+    {
+      "competitor": "schuh",
+      "url": "https://schuh.co.uk",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Closure",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "schuh",
+      "url": "https://schuh.co.uk",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Toe shape",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "Next",
+      "url": "https://next.co.uk",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Shaft height",
+      "status": "Yes",
+      "filter_seen": "Boot height filter"
+    },
+    {
+      "competitor": "Next",
+      "url": "https://next.co.uk",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Heel height",
+      "status": "Yes",
+      "filter_seen": "Heel height filter"
+    },
+    {
+      "competitor": "Next",
+      "url": "https://next.co.uk",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Heel shape",
+      "status": "Yes",
+      "filter_seen": "Heel type filter"
+    },
+    {
+      "competitor": "Next",
+      "url": "https://next.co.uk",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Closure",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "Next",
+      "url": "https://next.co.uk",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Toe shape",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "Clarks",
+      "url": "https://clarks.co.uk",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Shaft height",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "Clarks",
+      "url": "https://clarks.co.uk",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Heel height",
+      "status": "Yes",
+      "filter_seen": "Heel height filter"
+    },
+    {
+      "competitor": "Clarks",
+      "url": "https://clarks.co.uk",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Heel shape",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "Clarks",
+      "url": "https://clarks.co.uk",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Closure",
+      "status": "Yes",
+      "filter_seen": "Fastening filter"
+    },
+    {
+      "competitor": "Clarks",
+      "url": "https://clarks.co.uk",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Toe shape",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "John Lewis",
+      "url": "https://johnlewis.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Shaft height",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "John Lewis",
+      "url": "https://johnlewis.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Heel height",
+      "status": "Yes",
+      "filter_seen": "Heel height filter"
+    },
+    {
+      "competitor": "John Lewis",
+      "url": "https://johnlewis.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Heel shape",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "John Lewis",
+      "url": "https://johnlewis.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Closure",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "John Lewis",
+      "url": "https://johnlewis.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Toe shape",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "Marks & Spencer",
+      "url": "https://marksandspencer.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Shaft height",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "Marks & Spencer",
+      "url": "https://marksandspencer.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Heel height",
+      "status": "Yes",
+      "filter_seen": "Heel height filter"
+    },
+    {
+      "competitor": "Marks & Spencer",
+      "url": "https://marksandspencer.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Heel shape",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "Marks & Spencer",
+      "url": "https://marksandspencer.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Closure",
+      "status": "Yes",
+      "filter_seen": "Fastening filter"
+    },
+    {
+      "competitor": "Marks & Spencer",
+      "url": "https://marksandspencer.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Toe shape",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    }
+  ],
+  "skipped_candidates": [],
+  "summary": {
+    "competitor_count": 5,
+    "checked_count": 5,
+    "market": "UK",
+    "category_label": "women's boots",
+    "checked_date": "08 Dec 2026",
+    "attributes": [
+      {
+        "attribute": "Shaft height",
+        "yes": 2,
+        "checked": 5
+      },
+      {
+        "attribute": "Heel height",
+        "yes": 5,
+        "checked": 5
+      },
+      {
+        "attribute": "Heel shape",
+        "yes": 2,
+        "checked": 5
+      },
+      {
+        "attribute": "Closure",
+        "yes": 2,
+        "checked": 5
+      },
+      {
+        "attribute": "Toe shape",
+        "yes": 0,
+        "checked": 5
+      }
+    ]
+  }
+}

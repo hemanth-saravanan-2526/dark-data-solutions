@@ -1,0 +1,295 @@
+{
+  "run_id": "darkdata-20261207-151431",
+  "discovery_mode": "auto",
+  "market": "UK",
+  "category_label": "women's boots",
+  "date_checked": "07 Dec 2026",
+  "competitor_count": 5,
+  "checked_count": 5,
+  "rows": [
+    {
+      "competitor": "Zalando",
+      "url": "https://www.zalando.co.uk/womens-shoes-boots/",
+      "date_checked": "07 Dec 2026",
+      "attribute": "Shaft height",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "Zalando",
+      "url": "https://www.zalando.co.uk/womens-shoes-boots/",
+      "date_checked": "07 Dec 2026",
+      "attribute": "Heel height",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "Zalando",
+      "url": "https://www.zalando.co.uk/womens-shoes-boots/",
+      "date_checked": "07 Dec 2026",
+      "attribute": "Closure",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "Zalando",
+      "url": "https://www.zalando.co.uk/womens-shoes-boots/",
+      "date_checked": "07 Dec 2026",
+      "attribute": "Toe shape",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "Zalando",
+      "url": "https://www.zalando.co.uk/womens-shoes-boots/",
+      "date_checked": "07 Dec 2026",
+      "attribute": "Foot width",
+      "status": "Yes",
+      "filter_seen": "Shoe width"
+    },
+    {
+      "competitor": "H&M",
+      "url": "https://www2.hm.com/en_gb/ladies/shoes/boots.html",
+      "date_checked": "07 Dec 2026",
+      "attribute": "Shaft height",
+      "status": "Yes",
+      "filter_seen": "Footwear styles: Ankle boots"
+    },
+    {
+      "competitor": "H&M",
+      "url": "https://www2.hm.com/en_gb/ladies/shoes/boots.html",
+      "date_checked": "07 Dec 2026",
+      "attribute": "Heel height",
+      "status": "Yes",
+      "filter_seen": "Heel heights: High heel, Low heel, Mid heel, No heel"
+    },
+    {
+      "competitor": "H&M",
+      "url": "https://www2.hm.com/en_gb/ladies/shoes/boots.html",
+      "date_checked": "07 Dec 2026",
+      "attribute": "Closure",
+      "status": "Yes",
+      "filter_seen": "Footwear styles: Lace-up boots"
+    },
+    {
+      "competitor": "H&M",
+      "url": "https://www2.hm.com/en_gb/ladies/shoes/boots.html",
+      "date_checked": "07 Dec 2026",
+      "attribute": "Toe shape",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "H&M",
+      "url": "https://www2.hm.com/en_gb/ladies/shoes/boots.html",
+      "date_checked": "07 Dec 2026",
+      "attribute": "Foot width",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "Marks & Spencer",
+      "url": "https://www.marksandspencer.com/l/women/shoes/boots",
+      "date_checked": "07 Dec 2026",
+      "attribute": "Shaft height",
+      "status": "Yes",
+      "filter_seen": "Categories: Ankle Boots, Mid Calf Boots, Knee High Boots, Over the Knee Boots"
+    },
+    {
+      "competitor": "Marks & Spencer",
+      "url": "https://www.marksandspencer.com/l/women/shoes/boots",
+      "date_checked": "07 Dec 2026",
+      "attribute": "Heel height",
+      "status": "Yes",
+      "filter_seen": "Heel Height: Low heel, Mid heel, Flat heel, High heel"
+    },
+    {
+      "competitor": "Marks & Spencer",
+      "url": "https://www.marksandspencer.com/l/women/shoes/boots",
+      "date_checked": "07 Dec 2026",
+      "attribute": "Closure",
+      "status": "Yes",
+      "filter_seen": "Categories: Lace Up Boots"
+    },
+    {
+      "competitor": "Marks & Spencer",
+      "url": "https://www.marksandspencer.com/l/women/shoes/boots",
+      "date_checked": "07 Dec 2026",
+      "attribute": "Toe shape",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "Marks & Spencer",
+      "url": "https://www.marksandspencer.com/l/women/shoes/boots",
+      "date_checked": "07 Dec 2026",
+      "attribute": "Foot width",
+      "status": "Yes",
+      "filter_seen": "Size: Narrow Fit, Narrow, Wide"
+    },
+    {
+      "competitor": "John Lewis",
+      "url": "https://www.johnlewis.com/browse/women/womens-boots/_/N-7oo3",
+      "date_checked": "07 Dec 2026",
+      "attribute": "Shaft height",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "John Lewis",
+      "url": "https://www.johnlewis.com/browse/women/womens-boots/_/N-7oo3",
+      "date_checked": "07 Dec 2026",
+      "attribute": "Heel height",
+      "status": "Yes",
+      "filter_seen": "Heel Height"
+    },
+    {
+      "competitor": "John Lewis",
+      "url": "https://www.johnlewis.com/browse/women/womens-boots/_/N-7oo3",
+      "date_checked": "07 Dec 2026",
+      "attribute": "Closure",
+      "status": "Yes",
+      "filter_seen": "Fastening"
+    },
+    {
+      "competitor": "John Lewis",
+      "url": "https://www.johnlewis.com/browse/women/womens-boots/_/N-7oo3",
+      "date_checked": "07 Dec 2026",
+      "attribute": "Toe shape",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "John Lewis",
+      "url": "https://www.johnlewis.com/browse/women/womens-boots/_/N-7oo3",
+      "date_checked": "07 Dec 2026",
+      "attribute": "Foot width",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "Dune London",
+      "url": "https://www.dunelondon.com/womens-boots/",
+      "date_checked": "07 Dec 2026",
+      "attribute": "Shaft height",
+      "status": "Yes",
+      "filter_seen": "Boot Height: Ankle, High"
+    },
+    {
+      "competitor": "Dune London",
+      "url": "https://www.dunelondon.com/womens-boots/",
+      "date_checked": "07 Dec 2026",
+      "attribute": "Heel height",
+      "status": "Yes",
+      "filter_seen": "Heel Height: Low, Medium, High"
+    },
+    {
+      "competitor": "Dune London",
+      "url": "https://www.dunelondon.com/womens-boots/",
+      "date_checked": "07 Dec 2026",
+      "attribute": "Closure",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "Dune London",
+      "url": "https://www.dunelondon.com/womens-boots/",
+      "date_checked": "07 Dec 2026",
+      "attribute": "Toe shape",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "Dune London",
+      "url": "https://www.dunelondon.com/womens-boots/",
+      "date_checked": "07 Dec 2026",
+      "attribute": "Foot width",
+      "status": "Yes",
+      "filter_seen": "Fit: Standard Fit, Wide Fit"
+    }
+  ],
+  "skipped_candidates": [
+    {
+      "competitor": "Next",
+      "url": "https://www.next.co.uk/shop/womens/footwear/boots",
+      "status_code": 0,
+      "reason": "Fetch error (proxy gateway answered HTTP 502 (machines tried: MOB-PERLZ-LP712, MOB-PERLZ-LP713, MOB-PERLZ-LP721))"
+    },
+    {
+      "competitor": "New Look",
+      "url": "https://www.newlook.com/uk/womens/footwear/boots/c/uk-womens-footwear-boots",
+      "status_code": 0,
+      "reason": "Fetch error (no answer from nodriver via the proxy gateway within 116s)"
+    },
+    {
+      "competitor": "boohoo",
+      "url": "https://www.boohoo.com/categories/womens-shoes-boots",
+      "status_code": 200,
+      "reason": "Unreadable HTTP 200"
+    },
+    {
+      "competitor": "Zara",
+      "url": "https://www.zara.com/uk/en/woman-shoes-boots-l1263.html",
+      "status_code": 200,
+      "reason": "No storefront filters rendered on category page"
+    },
+    {
+      "competitor": "Very",
+      "url": "https://www.very.co.uk/browse/womens-footwear-boots",
+      "status_code": 0,
+      "reason": "Fetch error (no answer from nodriver via the proxy gateway within 60s)"
+    },
+    {
+      "competitor": "Office",
+      "url": "https://www.office.co.uk/womens/boots",
+      "status_code": 0,
+      "reason": "Fetch error (proxy gateway answered HTTP 502 (machines tried: MOB-PERLZ-LP712, MOB-PERLZ-LP672, MOB-PERLZ-LP721))"
+    },
+    {
+      "competitor": "Frasers",
+      "url": "https://www.houseoffraser.co.uk/shoes-and-boots/ladies-boots",
+      "status_code": 0,
+      "reason": "Fetch error (ReadTimeout: HTTPSConnectionPool(host='www.houseoffraser.co.uk', port=443): Read timed out. (read timeout=89))"
+    },
+    {
+      "competitor": "Matalan",
+      "url": "https://www.matalan.co.uk/c/womens/footwear/boots/",
+      "status_code": 200,
+      "reason": "Unreadable HTTP 200"
+    }
+  ],
+  "summary": {
+    "competitor_count": 5,
+    "checked_count": 5,
+    "market": "UK",
+    "category_label": "women's boots",
+    "checked_date": "07 Dec 2026",
+    "attributes": [
+      {
+        "attribute": "Shaft height",
+        "yes": 3,
+        "checked": 5
+      },
+      {
+        "attribute": "Heel height",
+        "yes": 4,
+        "checked": 5
+      },
+      {
+        "attribute": "Closure",
+        "yes": 3,
+        "checked": 5
+      },
+      {
+        "attribute": "Toe shape",
+        "yes": 0,
+        "checked": 5
+      },
+      {
+        "attribute": "Foot width",
+        "yes": 3,
+        "checked": 5
+      }
+    ]
+  }
+}

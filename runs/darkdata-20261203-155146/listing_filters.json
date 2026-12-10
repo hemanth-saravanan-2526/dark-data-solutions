@@ -1,0 +1,42 @@
+[
+  {
+    "name": "Brand",
+    "options": []
+  },
+  {
+    "name": "Size",
+    "options": []
+  },
+  {
+    "name": "Colour",
+    "options": []
+  },
+  {
+    "name": "Top rated",
+    "options": []
+  },
+  {
+    "name": "Price",
+    "options": []
+  },
+  {
+    "name": "Material",
+    "options": []
+  },
+  {
+    "name": "Specialty sizes",
+    "options": []
+  },
+  {
+    "name": "Length",
+    "options": []
+  },
+  {
+    "name": "Collar",
+    "options": []
+  },
+  {
+    "name": "Pattern",
+    "options": []
+  }
+]

@@ -1,0 +1,175 @@
+domain: asos.com
+generated_by_model: gpt-6.2-sol
+generated_at: '2026-12-07T10:00:56.893170+00:00'
+notes: ASOS exposes pricing, variants and reviews through semantic PDP selectors and
+  product details through JSON-LD and inline state; the sample has no extractable
+  key/value specification rows.
+spec_kv_rules: []
+fields:
+  product_name:
+    sources:
+    - type: css
+      selector: '#pdp-react-critical-app h1'
+    - type: json_ld
+      path: Product.name
+    transforms:
+    - strip
+    - normalize_whitespace
+  brand:
+    sources:
+    - type: json_ld
+      path: Product.brand.name
+    - type: script_json
+      regex: \bproduct\s*=\s*(\{[\s\S]*?\})\s*;
+      path: brandName
+    transforms:
+    - strip
+    - normalize_whitespace
+  sku:
+    sources:
+    - type: json_ld
+      path: Product.sku
+    - type: script_json
+      regex: \bproduct\s*=\s*(\{[\s\S]*?\})\s*;
+      path: productCode
+    transforms:
+    - strip
+  product_id:
+    sources:
+    - type: json_ld
+      path: Product.productID
+    - type: script_json
+      regex: \bproduct\s*=\s*(\{[\s\S]*?\})\s*;
+      path: id
+  gender:
+    sources:
+    - type: script_json
+      regex: \bproduct\s*=\s*(\{[\s\S]*?\})\s*;
+      path: gender
+    transforms:
+    - strip
+  retailer_product_type:
+    sources:
+    - type: script_json
+      regex: \bproduct\s*=\s*(\{[\s\S]*?\})\s*;
+      path: productType.name
+    - type: regex
+      pattern: '"productType"\s*:\s*\{[^{}]*?"name"\s*:\s*"([^"\\]+)"'
+    transforms:
+    - strip
+    - normalize_whitespace
+  price:
+    sources:
+    - type: css
+      selector: '[data-testid=''product-price''] [data-testid=''current-price'']'
+    - type: json_ld
+      path: Product.offers.0.price
+    transforms:
+    - parse_float
+  currency:
+    sources:
+    - type: json_ld
+      path: Product.offers.0.priceCurrency
+    - type: css
+      selector: '[data-testid=''product-price''] [data-testid=''current-price'']'
+    transforms:
+    - parse_currency
+  colour:
+    sources:
+    - type: json_ld
+      path: Product.color
+    - type: css
+      selector: '[data-testid=''productColour''] > span + span'
+    transforms:
+    - strip
+    - normalize_whitespace
+  sizes:
+    sources:
+    - type: css_all
+      selector: '#variantSelector option[data-testid^=''size-'']'
+    - type: css_all
+      selector: '[data-testid=''variant-selector''] select option[aria-label]'
+      attr: aria-label
+    transforms:
+    - dedupe_list
+  available_colours:
+    sources:
+    - type: css_all
+      selector: '#pdp-react-critical-app [data-testid=''productColour''] > span +
+        span'
+    transforms:
+    - dedupe_list
+  material_composition:
+    sources:
+    - type: regex
+      pattern: '(?i)"aboutMe"\s*:\s*"(?:[^"\\]*(?:\\.[^"\\]*)*?<br\s*/?>\s*)?((?:Lining|Sock|Insole|Midsole|Outsole|Sole|Upper|Main(?:
+        Fabric)?|Shell|Outer(?: Fabric)?|Body|Fabric|Trim|Filling|Coating)\s*:\s*[^"<]+)'
+    - type: spec_table
+      key_contains:
+      - composition
+      - material
+      - fabric
+      - lining
+      - sole
+      - upper
+      join_all: true
+    transforms:
+    - strip
+    - normalize_whitespace
+  material_details:
+    sources:
+    - type: regex
+      pattern: (?i)"aboutMe"\s*:\s*"([^"<:]+?)\s*<br\s*/?>\s*<br\s*/?>
+    transforms:
+    - strip
+    - normalize_whitespace
+  care_instructions:
+    sources:
+    - type: script_json
+      regex: \bproduct\s*=\s*(\{[\s\S]*?\})\s*;
+      path: careInfo
+    - type: regex
+      pattern: '"careInfo"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"'
+    transforms:
+    - strip
+    - normalize_whitespace
+  description:
+    sources:
+    - type: json_ld
+      path: Product.description
+    - type: css
+      selector: '#productDescriptionDetails > div > div:first-child'
+    transforms:
+    - strip
+    - normalize_whitespace
+  rating:
+    sources:
+    - type: css
+      selector: '[data-testid=''rating-button''] [data-testid=''overall-rating'']'
+    - type: css
+      selector: '[data-testid=''reviewsSection''] [data-testid=''overall-rating'']'
+    - type: json_ld
+      path: Product.aggregateRating.ratingValue
+    transforms:
+    - parse_float
+  review_count:
+    sources:
+    - type: css
+      selector: '[data-testid=''rating-button''] [data-testid=''total-reviews'']'
+    - type: css
+      selector: '[data-testid=''reviewsSection''] [data-testid=''total-reviews'']'
+    - type: json_ld
+      path: Product.aggregateRating.reviewCount
+    transforms:
+    - parse_float
+  gallery_images:
+    sources:
+    - type: css_all
+      selector: '[data-testid=''imageGallery''] img[data-testid=''zoomableImage'']'
+      attr: src
+    - type: css_all
+      selector: '[data-testid=''heroThumbnails''] img'
+      attr: src
+    transforms:
+    - absolute_url
+    - dedupe_list

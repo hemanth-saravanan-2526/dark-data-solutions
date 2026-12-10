@@ -1,0 +1,212 @@
+domain: asos.com
+generated_by_model: gpt-6.2-sol
+generated_at: '2026-12-08T10:19:57.671812+00:00'
+notes: ASOS footwear PDPs pair Product JSON-LD and inline product state with semantic
+  size, price, and review selectors; this sample presents composition as prose, not
+  key-value rows.
+spec_kv_rules:
+- container: '#productDescription table tr:has(> th):has(> td)'
+  key_selector: th:first-child
+  value_selector: td:first-of-type
+- container: '#productDescription table tr:has(> td:nth-child(2)):not(:has(> th))'
+  key_selector: td:first-child
+  value_selector: td:nth-child(2)
+- container: '#productDescription dl > div:has(> dt):has(> dd)'
+  key_selector: dt
+  value_selector: dd
+fields:
+  product_name:
+    sources:
+    - type: css
+      selector: '#pdp-react-critical-app h1'
+    - type: json_ld
+      path: Product.name
+    - type: meta
+      name: og:title
+    transforms:
+    - normalize_whitespace
+    - strip
+  brand:
+    sources:
+    - type: json_ld
+      path: Product.brand.name
+    - type: script_json
+      regex: window\.asos\.pdp\.(?:config\.)?product\s*=\s*(\{[\s\S]*?\})\s*;
+      path: brandName
+    transforms:
+    - normalize_whitespace
+    - strip
+  sku:
+    sources:
+    - type: json_ld
+      path: Product.sku
+    - type: script_json
+      regex: window\.asos\.pdp\.(?:config\.)?product\s*=\s*(\{[\s\S]*?\})\s*;
+      path: productCode
+    transforms:
+    - strip
+  retailer_product_type:
+    sources:
+    - type: script_json
+      regex: window\.asos\.pdp\.(?:config\.)?product\s*=\s*(\{[\s\S]*?\})\s*;
+      path: productType.name
+    - type: spec_table
+      key_contains:
+      - product type
+      join_all: false
+    transforms:
+    - normalize_whitespace
+    - strip
+  price:
+    sources:
+    - type: css
+      selector: '[data-testid=''product-price''] [data-testid=''current-price'']'
+    - type: json_ld
+      path: Product.offers.0.price
+    - type: json_ld
+      path: Product.offers.price
+    transforms:
+    - parse_float
+  currency:
+    sources:
+    - type: json_ld
+      path: Product.offers.0.priceCurrency
+    - type: json_ld
+      path: Product.offers.priceCurrency
+    - type: css
+      selector: '[data-testid=''product-price''] [data-testid=''current-price'']'
+    transforms:
+    - parse_currency
+  colour:
+    sources:
+    - type: css
+      selector: '[data-testid=''productColour''] > span:nth-of-type(2)'
+    - type: json_ld
+      path: Product.color
+    - type: script_json
+      regex: window\.asos\.pdp\.(?:config\.)?product\s*=\s*(\{[\s\S]*?\})\s*;
+      path: variants.0.colour
+    transforms:
+    - normalize_whitespace
+    - strip
+  available_colours:
+    sources:
+    - type: css_all
+      selector: '#pdp-react-critical-app [data-testid=''productColour''] > span:nth-of-type(2)'
+    transforms:
+    - dedupe_list
+  sizes:
+    sources:
+    - type: css_all
+      selector: '#variantSelector option[data-testid^=''size-''][aria-label]'
+      attr: aria-label
+    - type: css_all
+      selector: '#variantSelector option[data-testid^=''size-'']'
+    transforms:
+    - dedupe_list
+  rating:
+    sources:
+    - type: css
+      selector: '[data-testid=''rating-button''] [data-testid=''overall-rating'']'
+    - type: css
+      selector: '[data-testid=''reviewsSection''] [data-testid=''overall-rating'']'
+    - type: json_ld
+      path: Product.aggregateRating.ratingValue
+    transforms:
+    - parse_float
+  review_count:
+    sources:
+    - type: css
+      selector: '[data-testid=''rating-button''] [data-testid=''total-reviews'']'
+    - type: css
+      selector: '[data-testid=''reviewsSection''] [data-testid=''total-reviews'']'
+    - type: json_ld
+      path: Product.aggregateRating.reviewCount
+    transforms:
+    - parse_float
+  material_composition:
+    sources:
+    - type: spec_table
+      key_contains:
+      - material
+      - composition
+      - fabric
+      - lining
+      - outsole
+      - sole
+      - upper
+      join_all: true
+    - type: regex
+      pattern: '(?i)"aboutMe"\s*:\s*"(?:[^"<]*(?:<br\s*/?>\s*)+)?\s*((?:Main(?: Fabric)?|Body|Shell|Fabric|Composition|Materials?|Lining|Sock|Insole|Outsole|Sole|Upper)\s*:[^"<]+)"'
+    transforms:
+    - normalize_whitespace
+    - strip
+  care_instructions:
+    sources:
+    - type: script_json
+      regex: window\.asos\.pdp\.(?:config\.)?product\s*=\s*(\{[\s\S]*?\})\s*;
+      path: careInfo
+    - type: spec_table
+      key_contains:
+      - care
+      - washing instructions
+      join_all: true
+    - type: regex
+      pattern: '"careInfo"\s*:\s*"([^"\\]+)"'
+    transforms:
+    - normalize_whitespace
+    - strip
+  specifications:
+    sources:
+    - type: css_kv
+      container: '#productDescription table tr:has(> th):has(> td)'
+      key_selector: th:first-child
+      value_selector: td:first-of-type
+    - type: css_kv
+      container: '#productDescription table tr:has(> td:nth-child(2)):not(:has(> th))'
+      key_selector: td:first-child
+      value_selector: td:nth-child(2)
+    - type: css_kv
+      container: '#productDescription dl > div:has(> dt):has(> dd)'
+      key_selector: dt
+      value_selector: dd
+    transforms:
+    - clean_dict
+  description:
+    sources:
+    - type: json_ld
+      path: Product.description
+    - type: css
+      selector: '#productDescriptionDetails > div > div:first-child'
+    - type: meta
+      name: og:description
+    transforms:
+    - normalize_whitespace
+    - strip
+  about_me:
+    sources:
+    - type: script_json
+      regex: window\.asos\.pdp\.(?:config\.)?product\s*=\s*(\{[\s\S]*?\})\s*;
+      path: aboutMe
+    transforms:
+    - normalize_whitespace
+    - strip
+  size_and_fit:
+    sources:
+    - type: script_json
+      regex: window\.asos\.pdp\.(?:config\.)?product\s*=\s*(\{[\s\S]*?\})\s*;
+      path: sizeAndFit
+    transforms:
+    - normalize_whitespace
+    - strip
+  gallery_images:
+    sources:
+    - type: css_all
+      selector: '[data-testid=''imageGallery''] img[data-testid=''zoomableImage''][src]'
+      attr: src
+    - type: css_all
+      selector: '[data-testid=''heroThumbnails''] img[src]'
+      attr: src
+    transforms:
+    - absolute_url
+    - dedupe_list

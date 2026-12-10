@@ -1,0 +1,188 @@
+domain: asos.com
+generated_by_model: gpt-6.2-sol
+generated_at: '2026-12-08T12:15:22.082202+00:00'
+notes: ASOS footwear PDPs expose purchase and review data through test IDs and product
+  details through inline JSON; composition is free text, so no specifications dictionary
+  is emitted.
+spec_kv_rules: []
+fields:
+  product_name:
+    sources:
+    - type: css
+      selector: '#pdp-react-critical-app h1'
+    - type: json_ld
+      path: Product.name
+    - type: meta
+      name: og:title
+    transforms:
+    - strip
+    - normalize_whitespace
+  brand:
+    sources:
+    - type: json_ld
+      path: Product.brand.name
+    - type: script_json
+      regex: window\.asos\.pdp\.(?:config\.)?product\s*=\s*(\{[\s\S]*?\})\s*;\s*(?=window\.asos\.pdp\.)
+      path: brandName
+    transforms:
+    - strip
+    - normalize_whitespace
+  sku:
+    sources:
+    - type: json_ld
+      path: Product.sku
+    - type: script_json
+      regex: window\.asos\.pdp\.(?:config\.)?product\s*=\s*(\{[\s\S]*?\})\s*;\s*(?=window\.asos\.pdp\.)
+      path: productCode
+    transforms:
+    - strip
+  retailer_product_type:
+    sources:
+    - type: script_json
+      regex: window\.asos\.pdp\.(?:config\.)?product\s*=\s*(\{[\s\S]*?\})\s*;\s*(?=window\.asos\.pdp\.)
+      path: productType.name
+    transforms:
+    - strip
+    - normalize_whitespace
+  gender:
+    sources:
+    - type: script_json
+      regex: window\.asos\.pdp\.(?:config\.)?product\s*=\s*(\{[\s\S]*?\})\s*;\s*(?=window\.asos\.pdp\.)
+      path: gender
+    transforms:
+    - strip
+  price:
+    sources:
+    - type: css
+      selector: '[data-testid=''product-price''] [data-testid=''current-price'']'
+    - type: json_ld
+      path: Product.offers.0.price
+    - type: json_ld
+      path: Product.offers.price
+    transforms:
+    - parse_float
+  currency:
+    sources:
+    - type: json_ld
+      path: Product.offers.0.priceCurrency
+    - type: json_ld
+      path: Product.offers.priceCurrency
+    - type: css
+      selector: '[data-testid=''product-price''] [data-testid=''current-price'']'
+    transforms:
+    - strip
+    - parse_currency
+  colour:
+    sources:
+    - type: css
+      selector: '[data-testid=''productColour''] > span:nth-of-type(2)'
+    - type: json_ld
+      path: Product.color
+    transforms:
+    - strip
+    - normalize_whitespace
+  sizes:
+    sources:
+    - type: css_all
+      selector: '#variantSelector option[data-testid^=''size-''][aria-label]'
+      attr: aria-label
+    - type: css_all
+      selector: '[data-testid=''variant-selector''] select option[data-testid^=''size-'']'
+    transforms:
+    - dedupe_list
+  available_colours:
+    sources:
+    - type: css_all
+      selector: '#pdp-react-critical-app [data-testid=''productColour''] > span:nth-of-type(2)'
+    transforms:
+    - dedupe_list
+  gallery_images:
+    sources:
+    - type: css_all
+      selector: '[data-testid=''heroGallery''] [data-testid=''heroThumbnails''] img[src]'
+      attr: src
+    - type: css_all
+      selector: '[data-testid=''imageGallery''] img[data-testid=''zoomableImage''][src]'
+      attr: src
+    transforms:
+    - absolute_url
+    - dedupe_list
+  material_composition:
+    sources:
+    - type: regex
+      pattern: '"aboutMe"\s*:\s*"(?:[^"\\]|\\.)*?<br\s*/?>\s*<br\s*/?>\s*((?:[^"\\<]|\\.)*?\d\s*%(?:[^"\\<]|\\.)*)"'
+    - type: regex
+      pattern: '(?i)"aboutMe"\s*:\s*"((?:lining|sole|upper|main(?: fabric)?|body|shell|fabric|material)\s*:\s*(?:[^"\\<]|\\.)+)"'
+    transforms:
+    - strip
+    - normalize_whitespace
+  care_instructions:
+    sources:
+    - type: script_json
+      regex: window\.asos\.pdp\.(?:config\.)?product\s*=\s*(\{[\s\S]*?\})\s*;\s*(?=window\.asos\.pdp\.)
+      path: careInfo
+    - type: regex
+      pattern: '"careInfo"\s*:\s*"((?:[^"\\]|\\.)+)"'
+    transforms:
+    - strip
+    - normalize_whitespace
+  description:
+    sources:
+    - type: json_ld
+      path: Product.description
+    - type: css
+      selector: '#productDescriptionDetails [class^=''accordion-item-module_content__'']
+        > div:first-child'
+    transforms:
+    - strip
+    - normalize_whitespace
+  about_me:
+    sources:
+    - type: script_json
+      regex: window\.asos\.pdp\.(?:config\.)?product\s*=\s*(\{[\s\S]*?\})\s*;\s*(?=window\.asos\.pdp\.)
+      path: aboutMe
+    transforms:
+    - strip
+    - normalize_whitespace
+  size_and_fit:
+    sources:
+    - type: script_json
+      regex: window\.asos\.pdp\.(?:config\.)?product\s*=\s*(\{[\s\S]*?\})\s*;\s*(?=window\.asos\.pdp\.)
+      path: sizeAndFit
+    transforms:
+    - strip
+    - normalize_whitespace
+  returns_based_fit_summary:
+    sources:
+    - type: css
+      selector: '[data-testid=''return-notes-summary''] > p'
+    transforms:
+    - strip
+    - normalize_whitespace
+  shipping_restrictions:
+    sources:
+    - type: css
+      selector: '[data-testid=''deliveryAndReturns__shippingRestrictionsButton'']'
+    transforms:
+    - strip
+    - normalize_whitespace
+  rating:
+    sources:
+    - type: css
+      selector: '[data-testid=''rating-button''] [data-testid=''overall-rating'']'
+    - type: css
+      selector: '[data-testid=''reviewsSection''] [data-testid=''overall-rating'']'
+    - type: json_ld
+      path: Product.aggregateRating.ratingValue
+    transforms:
+    - parse_float
+  review_count:
+    sources:
+    - type: css
+      selector: '[data-testid=''rating-button''] [data-testid=''total-reviews'']'
+    - type: css
+      selector: '[data-testid=''reviewsSection''] [data-testid=''total-reviews'']'
+    - type: json_ld
+      path: Product.aggregateRating.reviewCount
+    transforms:
+    - parse_float

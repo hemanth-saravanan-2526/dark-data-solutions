@@ -1,0 +1,246 @@
+{
+  "run_id": "darkdata-20261208-171103",
+  "discovery_mode": "llm_only",
+  "market": "UK",
+  "category_label": "women's belts",
+  "date_checked": "08 Dec 2026",
+  "competitor_count": 5,
+  "checked_count": 5,
+  "rows": [
+    {
+      "competitor": "Next",
+      "url": "https://next.co.uk",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Wear position",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "Next",
+      "url": "https://next.co.uk",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Fastening",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "Next",
+      "url": "https://next.co.uk",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Strap width",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "Next",
+      "url": "https://next.co.uk",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Construction",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "Next",
+      "url": "https://next.co.uk",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Fit range",
+      "status": "Yes",
+      "filter_seen": "Size filter"
+    },
+    {
+      "competitor": "John Lewis",
+      "url": "https://johnlewis.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Wear position",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "John Lewis",
+      "url": "https://johnlewis.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Fastening",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "John Lewis",
+      "url": "https://johnlewis.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Strap width",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "John Lewis",
+      "url": "https://johnlewis.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Construction",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "John Lewis",
+      "url": "https://johnlewis.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Fit range",
+      "status": "Yes",
+      "filter_seen": "Size filter"
+    },
+    {
+      "competitor": "Marks & Spencer",
+      "url": "https://marksandspencer.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Wear position",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "Marks & Spencer",
+      "url": "https://marksandspencer.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Fastening",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "Marks & Spencer",
+      "url": "https://marksandspencer.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Strap width",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "Marks & Spencer",
+      "url": "https://marksandspencer.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Construction",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "Marks & Spencer",
+      "url": "https://marksandspencer.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Fit range",
+      "status": "Yes",
+      "filter_seen": "Size filter"
+    },
+    {
+      "competitor": "River Island",
+      "url": "https://riverisland.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Wear position",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "River Island",
+      "url": "https://riverisland.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Fastening",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "River Island",
+      "url": "https://riverisland.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Strap width",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "River Island",
+      "url": "https://riverisland.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Construction",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "River Island",
+      "url": "https://riverisland.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Fit range",
+      "status": "Yes",
+      "filter_seen": "Size filter"
+    },
+    {
+      "competitor": "New Look",
+      "url": "https://newlook.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Wear position",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "New Look",
+      "url": "https://newlook.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Fastening",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "New Look",
+      "url": "https://newlook.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Strap width",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "New Look",
+      "url": "https://newlook.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Construction",
+      "status": "No",
+      "filter_seen": "Not in filters"
+    },
+    {
+      "competitor": "New Look",
+      "url": "https://newlook.com",
+      "date_checked": "08 Dec 2026",
+      "attribute": "Fit range",
+      "status": "Yes",
+      "filter_seen": "Size filter"
+    }
+  ],
+  "skipped_candidates": [],
+  "summary": {
+    "competitor_count": 5,
+    "checked_count": 5,
+    "market": "UK",
+    "category_label": "women's belts",
+    "checked_date": "08 Dec 2026",
+    "attributes": [
+      {
+        "attribute": "Wear position",
+        "yes": 0,
+        "checked": 5
+      },
+      {
+        "attribute": "Fastening",
+        "yes": 0,
+        "checked": 5
+      },
+      {
+        "attribute": "Strap width",
+        "yes": 0,
+        "checked": 5
+      },
+      {
+        "attribute": "Construction",
+        "yes": 0,
+        "checked": 5
+      },
+      {
+        "attribute": "Fit range",
+        "yes": 5,
+        "checked": 5
+      }
+    ]
+  }
+}

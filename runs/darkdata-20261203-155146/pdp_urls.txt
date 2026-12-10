@@ -1,0 +1,29 @@
+# run_id: darkdata-20261203-155146
+# input_url: https://www.zalando.ie/mens-clothing-jackets/
+# resolved_sorted_url: https://www.zalando.ie/mens-clothing-jackets/ (default_order)
+# N=3300, C=660, sampled=25, skips=1
+https://www.zalando.ie/alessandro-zavetti-nevori-puffer-jacket-winter-jacket-jet-black-alk22t02b-q11.html
+https://www.zalando.ie/siksilk-faux-leather-jacket-brown-sif22t0a4-o11.html
+https://www.zalando.ie/barbour-showerproof-poncho-unisex-cape-classic-tartan-ba254g009-n11.html
+https://www.zalando.ie/save-the-duck-alexander-light-jacket-black-td022t06g-q12.html
+https://www.zalando.ie/solid-tilly-windbreaker-olive-so422t013-n11.html
+https://www.zalando.ie/polo-ralph-lauren-the-gorham-relaxed-fit-down-jacket-winter-jacket-coastal-orange-po222t0hs-h11.html
+https://www.zalando.ie/tommy-jeans-denim-jacket-denim-medium-tob2100l5-k11.html
+https://www.zalando.ie/ea7-emporio-armani-train-core-waistcoat-light-grey-ea722t0an-c11.html
+https://www.zalando.ie/houdini-one-ii-hardshell-jacket-sandstorm-hoo42f017-b11.html
+https://www.zalando.ie/america-today-summer-jacket-358-amk22t04e-k11.html
+https://www.zalando.ie/mo-light-jacket-green-21m22t0lp-m11.html
+https://www.zalando.ie/hugo-laines-leather-jacket-brown-overflow-hu722t0x4-o11.html
+https://www.zalando.ie/levis-world-cup-football-type-ii-unisex-denim-jacket-blue-denim-le2210075-k13.html
+https://www.zalando.ie/gant-active-cloud-winter-jacket-darkened-wine-ga322t0cc-g11.html
+https://www.zalando.ie/castore-windbreaker-training-jacket-urban-chic-castore-black-castore-black-reflective-c5i42f00s-m11.html
+https://www.zalando.ie/salsa-jeans-salsa-elba-langarm-shirts-regular-faux-leather-jacket-marron-sz022t04y-o11.html
+https://www.zalando.ie/jack-and-jones-premium-summer-jacket-black-jam22t0cu-q11.html
+https://www.zalando.ie/blend-waistcoat-black-bl522t0ed-q11.html
+https://www.zalando.ie/kleinigkeit-peter-parka-short-winter-jacket-night-blue-klk21u006-k11.html
+https://www.zalando.ie/ragwear-outdoorjacke-dyphner-warm-y-light-jacket-dark-choco-r5922t07h-o11.html
+https://www.zalando.ie/asics-core-jacket-running-jacket-energy-aqua-as142f03l-k11.html
+https://www.zalando.ie/calvin-klein-jeans-logo-down-jacket-black-c1822t0hz-q11.html
+https://www.zalando.ie/ricano-rex-leather-jacket-schwarz-riv22t00a-q11.html
+https://www.zalando.ie/jack-and-jones-jjefreddie-puffer-hood-winter-jacket-sky-captain-ja222t27n-k11.html
+https://www.zalando.ie/adidas-terrex-waterproof-jacket-black-add42f017-q11.html

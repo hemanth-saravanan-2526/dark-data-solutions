@@ -421,3 +421,194 @@ def test_two_way_google_sheets_sync_admin_push_and_form_auto_provision(
 
     # Suppress unused import warning on AuthStore
     assert callable(AuthStore)
+
+
+@responses.activate
+def test_self_signup_provisions_standard_user_syncs_sheet_and_enforces_safeguards(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    bridge_url = "https://script.google.com/macros/s/test-signup-bridge/exec"
+    monkeypatch.setenv("ADMIN_USERNAME", "rootadmin")
+    monkeypatch.setenv("ADMIN_PASSWORD", "SecretAdmin!2026")
+    monkeypatch.setenv("GOOGLE_APPS_SCRIPT_URL", bridge_url)
+    monkeypatch.setenv("GOOGLE_APPS_SCRIPT_SECRET", "bridge-secret-xyz")
+    monkeypatch.setenv("GOOGLE_SHEET_TAB_NAME", "Users")
+    monkeypatch.setenv("ENABLE_SELF_SIGNUP", "true")
+
+    sheet_rows: list[dict] = []
+
+    def _apps_script_handler(request):
+        payload = json.loads(request.body.decode("utf-8"))
+        assert payload["secret"] == "bridge-secret-xyz"
+        if payload["action"] == "append":
+            next_idx = len(sheet_rows) + 2
+            sheet_rows.append({"row_index": next_idx, "data": dict(payload["data"])})
+            return (200, {}, json.dumps({"ok": True, "row_index": next_idx}))
+        return (200, {}, json.dumps({"ok": True, "rows": sheet_rows}))
+
+    responses.add_callback(
+        responses.POST,
+        bridge_url,
+        callback=_apps_script_handler,
+        content_type="application/json",
+    )
+
+    app = WebApp(
+        runs_root=tmp_path / "runs",
+        auth_db_path=tmp_path / "data" / "portal.db",
+        require_auth=True,
+    )
+
+    # 1. /api/auth/me advertises self_signup_enabled=True
+    st_me, _, me_body, _ = app.handle_get("/api/auth/me")
+    assert st_me == 200
+    assert json.loads(me_body)["self_signup_enabled"] is True
+
+    # 2. Validation failures return 400
+    st_bad_name, _, _, _ = app.handle_post(
+        "/api/auth/signup",
+        json.dumps({"full_name": "A", "email": "a@example.com", "company_website": "example.com"}).encode("utf-8"),
+        client_ip="10.0.0.1",
+    )
+    assert st_bad_name == 400
+
+    st_bad_email, _, _, _ = app.handle_post(
+        "/api/auth/signup",
+        json.dumps({"full_name": "Alice Smith", "email": "not-an-email", "company_website": "example.com"}).encode("utf-8"),
+        client_ip="10.0.0.1",
+    )
+    assert st_bad_email == 400
+
+    st_bad_url, _, _, _ = app.handle_post(
+        "/api/auth/signup",
+        json.dumps({"full_name": "Alice Smith", "email": "alice@retailer.co.uk", "company_website": "invalid"}).encode("utf-8"),
+        client_ip="10.0.0.1",
+    )
+    assert st_bad_url == 400
+
+    # 3. Honeypot silently returns 200 without creating a user or writing to Sheet
+    st_hp, _, hp_body, _ = app.handle_post(
+        "/api/auth/signup",
+        json.dumps(
+            {
+                "full_name": "Bot User",
+                "email": "bot@spam.example",
+                "company_website": "spam.example",
+                "website_confirm": "http://spam-bot.example",
+            }
+        ).encode("utf-8"),
+        client_ip="10.0.0.2",
+    )
+    assert st_hp == 200
+    assert json.loads(hp_body)["ok"] is True
+    assert app.auth_store.find_user_by_email("bot@spam.example") is None
+    assert len(sheet_rows) == 0
+
+    # 4. Valid signup provisions Standard (1-run) user, pushes to Sheet with Login Sign-Up, omits password from response
+    st_ok, _, ok_body, _ = app.handle_post(
+        "/api/auth/signup",
+        json.dumps(
+            {
+                "full_name": "Sarah Jenkins",
+                "email": "sarah.jenkins@nordicboots.co.uk",
+                "company_website": "nordicboots.co.uk",
+            }
+        ).encode("utf-8"),
+        client_ip="10.0.0.3",
+    )
+    assert st_ok == 201
+    ok_res = json.loads(ok_body)
+    assert ok_res["ok"] is True
+    assert ok_res["email"] == "sarah.jenkins@nordicboots.co.uk"
+    assert "generated_password" not in ok_res
+    assert "password" not in ok_res
+
+    stored = app.auth_store.find_user_by_email("sarah.jenkins@nordicboots.co.uk")
+    assert stored is not None
+    assert stored["role"] == "standard"
+    assert stored["special_access"] is False
+    assert stored["run_limit"] == 1
+    assert stored["source"] == "self_signup"
+    assert stored["sheet_sync_pending"] is False
+    assert stored["sheet_row_index"] == 2
+
+    assert len(sheet_rows) == 1
+    sheet_row = sheet_rows[0]["data"]
+    assert sheet_row["Full Name"] == "Sarah Jenkins"
+    assert sheet_row["Email"] == "sarah.jenkins@nordicboots.co.uk"
+    assert sheet_row["Company Website"] == "https://nordicboots.co.uk"
+    assert sheet_row["Access Type"] == "Standard"
+    assert sheet_row["Source"] == "Login Sign-Up"
+    assert sheet_row["Provisioning Status"] == "Ready"
+    assert sheet_row["Email Sent"] == ""
+    assert sheet_row["User ID"] == stored["user_id"]
+    assert len(sheet_row["Password"]) >= 8
+
+    # Password pushed to Sheet works cleanly for login
+    st_login, _, login_body, _ = app.handle_post(
+        "/api/auth/login",
+        json.dumps({"user_id": sheet_row["User ID"], "password": sheet_row["Password"]}).encode("utf-8"),
+    )
+    assert st_login == 200
+    assert json.loads(login_body)["user"]["user_id"] == stored["user_id"]
+
+    # 5. Duplicate email returns 409 Conflict
+    st_dup, _, dup_body, _ = app.handle_post(
+        "/api/auth/signup",
+        json.dumps(
+            {
+                "full_name": "Sarah Again",
+                "email": "SARAH.JENKINS@nordicboots.co.uk",
+                "company_website": "nordicboots.co.uk",
+            }
+        ).encode("utf-8"),
+        client_ip="10.0.0.4",
+    )
+    assert st_dup == 409
+    assert json.loads(dup_body)["code"] == "EMAIL_EXISTS"
+
+    # 6. Rate limiting blocks 6th signup attempt from same IP within the window (429)
+    for i in range(5):
+        st_r, _, _, _ = app.handle_post(
+            "/api/auth/signup",
+            json.dumps(
+                {
+                    "full_name": f"Rate User {i}",
+                    "email": f"rate{i}@example.org",
+                    "company_website": "example.org",
+                }
+            ).encode("utf-8"),
+            client_ip="192.168.10.50",
+        )
+        assert st_r == 201
+    st_rl, _, rl_body, _ = app.handle_post(
+        "/api/auth/signup",
+        json.dumps(
+            {
+                "full_name": "Rate Blocked",
+                "email": "rate_blocked@example.org",
+                "company_website": "example.org",
+            }
+        ).encode("utf-8"),
+        client_ip="192.168.10.50",
+    )
+    assert st_rl == 429
+    assert json.loads(rl_body)["code"] == "RATE_LIMITED"
+
+    # 7. Disabling ENABLE_SELF_SIGNUP returns 403 and updates /api/auth/me
+    monkeypatch.setenv("ENABLE_SELF_SIGNUP", "false")
+    _, _, me_disabled_body, _ = app.handle_get("/api/auth/me")
+    assert json.loads(me_disabled_body)["self_signup_enabled"] is False
+    st_dis, _, _, _ = app.handle_post(
+        "/api/auth/signup",
+        json.dumps(
+            {
+                "full_name": "Disabled User",
+                "email": "disabled@example.org",
+                "company_website": "example.org",
+            }
+        ).encode("utf-8"),
+        client_ip="10.0.0.99",
+    )
+    assert st_dis == 403

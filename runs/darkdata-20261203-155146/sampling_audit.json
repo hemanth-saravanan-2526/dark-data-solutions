@@ -1,0 +1,477 @@
+{
+  "captured_at": "2026-12-03T10:51:52.890964+00:00",
+  "category_url": "https://www.zalando.ie/mens-clothing-jackets/",
+  "resolved_sorted_url": "https://www.zalando.ie/mens-clothing-jackets/",
+  "sort_source": "default_order",
+  "core_product_types": [],
+  "max_per_brand": 3,
+  "raw_items_crawled": 3312,
+  "duplicates_removed_by_product_id": 12,
+  "n": 3300,
+  "c": 660,
+  "targets": [
+    {
+      "sample_index": 1,
+      "rank": 1,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 2,
+      "rank": 67,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 3,
+      "rank": 133,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 4,
+      "rank": 199,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 5,
+      "rank": 265,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 6,
+      "rank": 331,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 7,
+      "rank": 397,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 8,
+      "rank": 463,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 9,
+      "rank": 529,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 10,
+      "rank": 595,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 11,
+      "rank": 661,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 12,
+      "rank": 836,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 13,
+      "rank": 1011,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 14,
+      "rank": 1186,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 15,
+      "rank": 1361,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 16,
+      "rank": 1536,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 17,
+      "rank": 1711,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 18,
+      "rank": 1886,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 19,
+      "rank": 2061,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 20,
+      "rank": 2236,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 21,
+      "rank": 2411,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 22,
+      "rank": 2586,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 23,
+      "rank": 2761,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 24,
+      "rank": 2936,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 25,
+      "rank": 3111,
+      "segment": "Long tail"
+    }
+  ],
+  "picks": [
+    {
+      "sample_index": 1,
+      "target_rank": 1,
+      "picked_rank": 1,
+      "segment": "Best seller",
+      "product_id": "alk22t02b-q11",
+      "url": "https://www.zalando.ie/alessandro-zavetti-nevori-puffer-jacket-winter-jacket-jet-black-alk22t02b-q11.html",
+      "brand_raw": null,
+      "brand_canonical": "zavetti canada",
+      "style_key": "hooded puffer jacket winter jacket jet",
+      "product_type": "Men · Clothing · Jackets · Winter jackets",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 2,
+      "target_rank": 67,
+      "picked_rank": 67,
+      "segment": "Best seller",
+      "product_id": "sif22t0a4-o11",
+      "url": "https://www.zalando.ie/siksilk-faux-leather-jacket-brown-sif22t0a4-o11.html",
+      "brand_raw": null,
+      "brand_canonical": "siksilk",
+      "style_key": "winter jacket",
+      "product_type": "Men · Clothing · Jackets · Winter jackets",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 3,
+      "target_rank": 133,
+      "picked_rank": 133,
+      "segment": "Best seller",
+      "product_id": "ba254g009-n11",
+      "url": "https://www.zalando.ie/barbour-showerproof-poncho-unisex-cape-classic-tartan-ba254g009-n11.html",
+      "brand_raw": null,
+      "brand_canonical": "barbour",
+      "style_key": "showerproof poncho unisex cape classic tartan",
+      "product_type": "Women · Designer · Clothing · Jackets · Lightweight jackets",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 4,
+      "target_rank": 199,
+      "picked_rank": 199,
+      "segment": "Best seller",
+      "product_id": "td022t06g-q12",
+      "url": "https://www.zalando.ie/save-the-duck-alexander-light-jacket-black-td022t06g-q12.html",
+      "brand_raw": null,
+      "brand_canonical": "save the duck",
+      "style_key": "alexander light jacket",
+      "product_type": "Men · Designer · Clothing · Jackets & Coats · Lightweight jackets",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 5,
+      "target_rank": 265,
+      "picked_rank": 265,
+      "segment": "Best seller",
+      "product_id": "so422t013-n11",
+      "url": "https://www.zalando.ie/solid-tilly-windbreaker-olive-so422t013-n11.html",
+      "brand_raw": null,
+      "brand_canonical": "solid",
+      "style_key": "sdtilly hooded windbreaker",
+      "product_type": "Men · Clothing · Jackets · Lightweight jackets · Windbreaker",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 6,
+      "target_rank": 331,
+      "picked_rank": 331,
+      "segment": "Best seller",
+      "product_id": "po222t0hs-h11",
+      "url": "https://www.zalando.ie/polo-ralph-lauren-the-gorham-relaxed-fit-down-jacket-winter-jacket-coastal-orange-po222t0hs-h11.html",
+      "brand_raw": null,
+      "brand_canonical": "polo ralph lauren",
+      "style_key": "the gorham relaxed fit down jacket winter jacket coastal",
+      "product_type": "Men · Designer · Clothing · Jackets & Coats · Winter jackets & Coats",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 7,
+      "target_rank": 397,
+      "picked_rank": 397,
+      "segment": "Best seller",
+      "product_id": "tob2100l5-k11",
+      "url": "https://www.zalando.ie/tommy-jeans-denim-jacket-denim-medium-tob2100l5-k11.html",
+      "brand_raw": null,
+      "brand_canonical": "tommy jeans",
+      "style_key": "ryan regular denim trucker jacket denim jacket denim medium",
+      "product_type": "Men · Clothing · Jackets · Denim jackets",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 8,
+      "target_rank": 463,
+      "picked_rank": 463,
+      "segment": "Best seller",
+      "product_id": "ea722t0an-c11",
+      "url": "https://www.zalando.ie/ea7-emporio-armani-train-core-waistcoat-light-grey-ea722t0an-c11.html",
+      "brand_raw": null,
+      "brand_canonical": "ea7 emporio armani",
+      "style_key": "train core waistcoat off",
+      "product_type": "Men · Designer · Clothing · Jackets & Coats · Gilets",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 9,
+      "target_rank": 529,
+      "picked_rank": 529,
+      "segment": "Best seller",
+      "product_id": "hoo42f017-b11",
+      "url": "https://www.zalando.ie/houdini-one-ii-hardshell-jacket-sandstorm-hoo42f017-b11.html",
+      "brand_raw": null,
+      "brand_canonical": "houdini",
+      "style_key": "one ii hardshell jacket sandstorm",
+      "product_type": "Men · Sport · Clothing · Jackets & gilets · Rain- & hardshell jackets",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 10,
+      "target_rank": 595,
+      "picked_rank": 595,
+      "segment": "Best seller",
+      "product_id": "amk22t04e-k11",
+      "url": "https://www.zalando.ie/america-today-summer-jacket-358-amk22t04e-k11.html",
+      "brand_raw": null,
+      "brand_canonical": "america today",
+      "style_key": "transitional jacket summer jacket",
+      "product_type": "Men · Clothing · Jackets · Lightweight jackets · Transitional Jackets",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 11,
+      "target_rank": 661,
+      "picked_rank": 661,
+      "segment": "Long tail",
+      "product_id": "21m22t0lp-m11",
+      "url": "https://www.zalando.ie/mo-light-jacket-green-21m22t0lp-m11.html",
+      "brand_raw": null,
+      "brand_canonical": "mo",
+      "style_key": "light jacket",
+      "product_type": "Men · Clothing · Jackets · Lightweight jackets · Transitional Jackets",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 12,
+      "target_rank": 836,
+      "picked_rank": 836,
+      "segment": "Long tail",
+      "product_id": "hu722t0x4-o11",
+      "url": "https://www.zalando.ie/hugo-laines-leather-jacket-brown-overflow-hu722t0x4-o11.html",
+      "brand_raw": null,
+      "brand_canonical": "hugo",
+      "style_key": "laines leather jacket overflow",
+      "product_type": "Men · Designer · Clothing · Jackets & Coats · Leather jackets",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 13,
+      "target_rank": 1011,
+      "picked_rank": 1011,
+      "segment": "Long tail",
+      "product_id": "le2210075-k13",
+      "url": "https://www.zalando.ie/levis-world-cup-football-type-ii-unisex-denim-jacket-blue-denim-le2210075-k13.html",
+      "brand_raw": null,
+      "brand_canonical": "levi's®",
+      "style_key": "football type ii trucker denim jacket denim",
+      "product_type": "Women · Clothing · Jackets · Denim jackets",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 14,
+      "target_rank": 1186,
+      "picked_rank": 1186,
+      "segment": "Long tail",
+      "product_id": "ga322t0cc-g11",
+      "url": "https://www.zalando.ie/gant-active-cloud-winter-jacket-darkened-wine-ga322t0cc-g11.html",
+      "brand_raw": null,
+      "brand_canonical": "gant",
+      "style_key": "active cloud jacket winter jacket darkened",
+      "product_type": "Men · Clothing · Jackets · Winter jackets",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 15,
+      "target_rank": 1361,
+      "picked_rank": 1361,
+      "segment": "Long tail",
+      "product_id": "c5i42f00s-m11",
+      "url": "https://www.zalando.ie/castore-windbreaker-training-jacket-urban-chic-castore-black-castore-black-reflective-c5i42f00s-m11.html",
+      "brand_raw": null,
+      "brand_canonical": "castore",
+      "style_key": "windbreaker windbreaker urban chic castore castore reflective",
+      "product_type": "Men · Sport · Clothing · Jackets & gilets · Windbreakers",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 16,
+      "target_rank": 1536,
+      "picked_rank": 1536,
+      "segment": "Long tail",
+      "product_id": "sz022t04y-o11",
+      "url": "https://www.zalando.ie/salsa-jeans-salsa-elba-langarm-shirts-regular-faux-leather-jacket-marron-sz022t04y-o11.html",
+      "brand_raw": null,
+      "brand_canonical": "salsa jeans",
+      "style_key": "salsa elba langarm shirts regular faux leather jacket marron",
+      "product_type": "Men · Clothing · Jackets · Leather jackets",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 17,
+      "target_rank": 1711,
+      "picked_rank": 1711,
+      "segment": "Long tail",
+      "product_id": "jam22t0cu-q11",
+      "url": "https://www.zalando.ie/jack-and-jones-premium-summer-jacket-black-jam22t0cu-q11.html",
+      "brand_raw": null,
+      "brand_canonical": "jack & jones premium",
+      "style_key": "summer jacket",
+      "product_type": "Men · Clothing · Jackets · Lightweight jackets · Transitional Jackets",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 18,
+      "target_rank": 1886,
+      "picked_rank": 1886,
+      "segment": "Long tail",
+      "product_id": "bl522t0ed-q11",
+      "url": "https://www.zalando.ie/blend-waistcoat-black-bl522t0ed-q11.html",
+      "brand_raw": null,
+      "brand_canonical": "blend",
+      "style_key": "bhelwin hooded waistcoat",
+      "product_type": "Men · Clothing · Jackets · Gilet",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 19,
+      "target_rank": 2061,
+      "picked_rank": 2061,
+      "segment": "Long tail",
+      "product_id": "klk21u006-k11",
+      "url": "https://www.zalando.ie/kleinigkeit-peter-parka-short-winter-jacket-night-blue-klk21u006-k11.html",
+      "brand_raw": null,
+      "brand_canonical": "kleinigkeit",
+      "style_key": "peter parka short winter jacket night",
+      "product_type": "Men · Clothing · Jackets · Winter jackets",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 20,
+      "target_rank": 2236,
+      "picked_rank": 2236,
+      "segment": "Long tail",
+      "product_id": "r5922t07h-o11",
+      "url": "https://www.zalando.ie/ragwear-outdoorjacke-dyphner-warm-y-light-jacket-dark-choco-r5922t07h-o11.html",
+      "brand_raw": null,
+      "brand_canonical": "ragwear",
+      "style_key": "outdoorjacke dyphner warm y light jacket dark choco",
+      "product_type": "Men · Clothing · Jackets · Lightweight jackets · Transitional Jackets",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 21,
+      "target_rank": 2411,
+      "picked_rank": 2411,
+      "segment": "Long tail",
+      "product_id": "as142f03l-k11",
+      "url": "https://www.zalando.ie/asics-core-jacket-running-jacket-energy-aqua-as142f03l-k11.html",
+      "brand_raw": null,
+      "brand_canonical": "asics",
+      "style_key": "core jacket windbreaker energy",
+      "product_type": "Men · Sport · Clothing · Jackets & gilets · Running jackets",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 22,
+      "target_rank": 2586,
+      "picked_rank": 2586,
+      "segment": "Long tail",
+      "product_id": "c1822t0hz-q11",
+      "url": "https://www.zalando.ie/calvin-klein-jeans-logo-down-jacket-black-c1822t0hz-q11.html",
+      "brand_raw": null,
+      "brand_canonical": "calvin klein",
+      "style_key": "down relaxed hooded puffer jacket down jacket",
+      "product_type": "Men · Clothing · Jackets · Down jackets",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 23,
+      "target_rank": 2761,
+      "picked_rank": 2761,
+      "segment": "Long tail",
+      "product_id": "riv22t00a-q11",
+      "url": "https://www.zalando.ie/ricano-rex-leather-jacket-schwarz-riv22t00a-q11.html",
+      "brand_raw": null,
+      "brand_canonical": "ricano",
+      "style_key": "rex leather jacket schwarz",
+      "product_type": "Men · Clothing · Jackets · Leather jackets",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 24,
+      "target_rank": 2936,
+      "picked_rank": 2936,
+      "segment": "Long tail",
+      "product_id": "ja222t27n-k11",
+      "url": "https://www.zalando.ie/jack-and-jones-jjefreddie-puffer-hood-winter-jacket-sky-captain-ja222t27n-k11.html",
+      "brand_raw": null,
+      "brand_canonical": "jack & jones",
+      "style_key": "jjefreddie puffer hood winter jacket sky captain",
+      "product_type": "Men · Clothing · Jackets · Winter jackets",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 25,
+      "target_rank": 3111,
+      "picked_rank": 3112,
+      "segment": "Long tail",
+      "product_id": "add42f017-q11",
+      "url": "https://www.zalando.ie/adidas-terrex-waterproof-jacket-black-add42f017-q11.html",
+      "brand_raw": null,
+      "brand_canonical": "adidas terrex",
+      "style_key": "xpr 2l gore jkt outdoor jacket",
+      "product_type": "Men · Sport · Clothing · Jackets & gilets · Rain- & hardshell jackets",
+      "brand_cap_relaxed": false
+    }
+  ],
+  "skips": [
+    {
+      "target_sample_index": 25,
+      "target_rank": 3111,
+      "skipped_rank": 3111,
+      "product_id": "4dr22t0kx-q11",
+      "url": "https://www.zalando.ie/dreimaster-light-jacket-black-4dr22t0kx-q11.html",
+      "rule": "5b_duplicate_style",
+      "reason": "PDP title style 'light jacket' duplicates an already-picked product"
+    }
+  ]
+}

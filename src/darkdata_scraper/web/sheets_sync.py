@@ -98,6 +98,14 @@ def _pick_field(row_data: dict[str, Any], *aliases: str) -> str:
     return ""
 
 
+def _source_label(source: str | None) -> str:
+    if source == "google_sheet":
+        return "Landing Form"
+    if source == "self_signup":
+        return "Login Sign-Up"
+    return "Admin Portal"
+
+
 class GoogleSheetsSyncService:
     """Coordinates bidirectional sync between SQLite AuthStore and the Google Sheet."""
 
@@ -135,9 +143,7 @@ class GoogleSheetsSyncService:
             return False, None
 
         access_label = "Special" if user_dict.get("role") == "special" else "Standard"
-        source_label = (
-            "Landing Form" if user_dict.get("source") == "google_sheet" else "Admin Portal"
-        )
+        source_label = _source_label(user_dict.get("source"))
         row_idx = user_dict.get("sheet_row_index")
 
         try:
@@ -213,7 +219,7 @@ class GoogleSheetsSyncService:
                                 "User ID": u.get("user_id") or "",
                                 "Password": pending_pw or "",
                                 "Provisioning Status": "Ready",
-                                "Source": "Admin Portal",
+                                "Source": _source_label(u.get("source")),
                                 "Email Sent": "",
                             }
                         )

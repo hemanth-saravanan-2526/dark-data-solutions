@@ -1,0 +1,26 @@
+Competitor,URL,Date checked,Attribute,Yes/No/Not checked,Filter name and values seen
+Zalando,https://www.zalando.co.uk/womens-shoes-boots/,07 Dec 2026,Shaft height,No,Not in filters
+Zalando,https://www.zalando.co.uk/womens-shoes-boots/,07 Dec 2026,Heel height,No,Not in filters
+Zalando,https://www.zalando.co.uk/womens-shoes-boots/,07 Dec 2026,Closure,No,Not in filters
+Zalando,https://www.zalando.co.uk/womens-shoes-boots/,07 Dec 2026,Toe shape,No,Not in filters
+Zalando,https://www.zalando.co.uk/womens-shoes-boots/,07 Dec 2026,Foot width,Yes,Shoe width
+H&M,https://www2.hm.com/en_gb/ladies/shoes/boots.html,07 Dec 2026,Shaft height,Yes,Footwear styles: Ankle boots
+H&M,https://www2.hm.com/en_gb/ladies/shoes/boots.html,07 Dec 2026,Heel height,Yes,"Heel heights: High heel, Low heel, Mid heel, No heel"
+H&M,https://www2.hm.com/en_gb/ladies/shoes/boots.html,07 Dec 2026,Closure,Yes,Footwear styles: Lace-up boots
+H&M,https://www2.hm.com/en_gb/ladies/shoes/boots.html,07 Dec 2026,Toe shape,No,Not in filters
+H&M,https://www2.hm.com/en_gb/ladies/shoes/boots.html,07 Dec 2026,Foot width,No,Not in filters
+Marks & Spencer,https://www.marksandspencer.com/l/women/shoes/boots,07 Dec 2026,Shaft height,Yes,"Categories: Ankle Boots, Mid Calf Boots, Knee High Boots, Over the Knee Boots"
+Marks & Spencer,https://www.marksandspencer.com/l/women/shoes/boots,07 Dec 2026,Heel height,Yes,"Heel Height: Low heel, Mid heel, Flat heel, High heel"
+Marks & Spencer,https://www.marksandspencer.com/l/women/shoes/boots,07 Dec 2026,Closure,Yes,Categories: Lace Up Boots
+Marks & Spencer,https://www.marksandspencer.com/l/women/shoes/boots,07 Dec 2026,Toe shape,No,Not in filters
+Marks & Spencer,https://www.marksandspencer.com/l/women/shoes/boots,07 Dec 2026,Foot width,Yes,"Size: Narrow Fit, Narrow, Wide"
+John Lewis,https://www.johnlewis.com/browse/women/womens-boots/_/N-7oo3,07 Dec 2026,Shaft height,No,Not in filters
+John Lewis,https://www.johnlewis.com/browse/women/womens-boots/_/N-7oo3,07 Dec 2026,Heel height,Yes,Heel Height
+John Lewis,https://www.johnlewis.com/browse/women/womens-boots/_/N-7oo3,07 Dec 2026,Closure,Yes,Fastening
+John Lewis,https://www.johnlewis.com/browse/women/womens-boots/_/N-7oo3,07 Dec 2026,Toe shape,No,Not in filters
+John Lewis,https://www.johnlewis.com/browse/women/womens-boots/_/N-7oo3,07 Dec 2026,Foot width,No,Not in filters
+Dune London,https://www.dunelondon.com/womens-boots/,07 Dec 2026,Shaft height,Yes,"Boot Height: Ankle, High"
+Dune London,https://www.dunelondon.com/womens-boots/,07 Dec 2026,Heel height,Yes,"Heel Height: Low, Medium, High"
+Dune London,https://www.dunelondon.com/womens-boots/,07 Dec 2026,Closure,No,Not in filters
+Dune London,https://www.dunelondon.com/womens-boots/,07 Dec 2026,Toe shape,No,Not in filters
+Dune London,https://www.dunelondon.com/womens-boots/,07 Dec 2026,Foot width,Yes,"Fit: Standard Fit, Wide Fit"

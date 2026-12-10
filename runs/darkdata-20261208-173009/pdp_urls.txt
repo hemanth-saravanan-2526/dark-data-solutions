@@ -1,0 +1,29 @@
+# run_id: darkdata-20261208-173009
+# input_url: https://www.asos.com/women/shoes/boots/cat/?cid=6455
+# resolved_sorted_url: https://www.asos.com/women/shoes/boots/cat/?cid=6455 (default_order)
+# N=2253, C=450, sampled=25, skips=9
+https://www.asos.com/asos-design/asos-design-alma-real-leather-smart-flat-ankle-boots-in-black/prd/210907050
+https://www.asos.com/asos-design/asos-design-charming-heeled-knee-boots-in-chocolate/prd/210804946
+https://www.asos.com/topshop/topshop-penny-real-suede-block-heel-pointed-ankle-boot-in-black/prd/211038768
+https://www.asos.com/stradivarius/stradivarius-black-block-heel-high-boots-in-black/prd/211512559
+https://www.asos.com/stradivarius/stradivarius-flat-stretch-ankle-boots-in-brown/prd/211770952
+https://www.asos.com/asos-design/asos-design-clementine-pull-on-trucker-boots-in-sand-suedette/prd/210560567
+https://www.asos.com/bershka/bershka-slouchy-kitten-heel-ankle-boots-in-beig/prd/212075148
+https://www.asos.com/stradivarius/stradivarius-neoprene-heeled-ankle-boots-in-black/prd/211744731
+https://www.asos.com/hunter/hunter-unisex-downpour-short-wellington-boot-in-black/prd/209112921
+https://www.asos.com/vagabond-shoemakers/vagabond-shoemakers-elvina-square-toe-mid-heel-ankle-boots-in-black-leather/prd/210937319
+https://www.asos.com/azalea-wang/azalea-wang-denton-furry-knee-boots-in-beige/prd/210949992
+https://www.asos.com/dune-london/dune-london-onora-ankle-boots-in-black/prd/211922454
+https://www.asos.com/off-the-hook/off-the-hook-mauley-leather-knee-high-biker-boots-in-copper/prd/210065700
+https://www.asos.com/simmi-london/simmi-london-conon-ruched-knee-high-boots-in-beige-suedette/prd/212174522
+https://www.asos.com/carvela/carvela-spirit-60-low-ankle-boots-in-black/prd/211714805
+https://www.asos.com/seqwl/seqwl-knee-high-boots-with-pointed-toe-and-mid-block-heel-in-black/prd/211641848
+https://www.asos.com/dune-london/dune-london-ori-ankle-boots-in-khaki/prd/211922516
+https://www.asos.com/dune-london/dune-london-tabbi-knee-high-boots-in-black/prd/211921005
+https://www.asos.com/seqwl-wide-fit/seqwl-wide-fit-western-cowboy-calf-boots-block-heel-with-side-tassel-detail-in-beige/prd/211138417
+https://www.asos.com/bronx/bronx-low-jadey-ruched-high-ankle-boots-in-coffee-bean-leather/prd/211013818
+https://www.asos.com/carvela/carvela-jackpot-wide-fit-mid-ankle-boots-in-black/prd/209832124
+https://www.asos.com/carvela/carvela-secilly-mid-knee-boots-in-taupe/prd/212091296
+https://www.asos.com/seqwl/seqwl-starburst-knee-boots-in-black-embelished/prd/208725951
+https://www.asos.com/timberland/timberland-cambria-valley-chunky-sole-chelsea-boots-in-burgundy-leather/prd/209078759
+https://www.asos.com/tommy-hilfiger/tommy-hilfiger-croco-leather-heeled-ankle-boots-in-black/prd/212020964

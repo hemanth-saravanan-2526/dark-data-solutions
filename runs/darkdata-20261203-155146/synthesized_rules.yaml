@@ -1,0 +1,182 @@
+domain: zalando.ie
+generated_by_model: gpt-5.6-luna
+generated_at: '2026-12-03T10:52:49.230210+00:00'
+notes: Zalando PDP uses stable data-testid selectors, accordion dl/dt/dd specification
+  rows, JSON-LD ProductGroup data, and semantic colour/size controls.
+spec_kv_rules:
+- container: '[data-testid^="pdp-accordion-"] dl > div'
+  key_selector: dt
+  value_selector: dd
+fields:
+  product_name:
+    sources:
+    - type: css
+      selector: '[data-testid="product_title-product-name"]'
+    - type: json_ld
+      path: Product.name
+    transforms:
+    - strip
+    - normalize_whitespace
+  brand:
+    sources:
+    - type: css
+      selector: '[data-testid="product_title-brand-name"]'
+    - type: json_ld
+      path: Product.brand.name
+    transforms:
+    - strip
+    - normalize_whitespace
+  price:
+    sources:
+    - type: css
+      selector: '[data-testid="pdp-price-container"] p:first-of-type span:first-child'
+    - type: json_ld
+      path: Product.offers.price
+    transforms:
+    - strip
+    - parse_currency
+  original_price:
+    sources:
+    - type: css
+      selector: '[data-testid="pdp-price-container"] p:nth-of-type(2) span:nth-of-type(2)'
+    transforms:
+    - strip
+    - parse_currency
+  currency:
+    sources:
+    - type: json_ld
+      path: Product.offers.priceCurrency
+    - type: regex
+      pattern: (€|£|\$)
+    transforms:
+    - strip
+  colour:
+    sources:
+    - type: css
+      selector: '[data-testid="pdp-price-container"] ~ * p span:last-child'
+    - type: json_ld
+      path: Product.color
+    transforms:
+    - strip
+    - normalize_whitespace
+  sizes:
+    sources:
+    - type: css_all
+      selector: '[data-testid="pdp-size-picker-trigger"] .size-picker-trigger-text'
+    - type: script_json
+      path: hasVariant[].size
+    transforms:
+    - strip
+    - normalize_whitespace
+    - dedupe_list
+  available_colours:
+    sources:
+    - type: css_all
+      selector: ul[aria-label="Available colours"] img
+      attr: alt
+    - type: css_all
+      selector: '[aria-label="Available colours"] a img'
+      attr: alt
+    transforms:
+    - strip
+    - normalize_whitespace
+    - dedupe_list
+  material_composition:
+    sources:
+    - type: css
+      selector: '[data-testid="pdp-accordion-material_care"] dl > div:first-child
+        dd'
+    - type: spec_table
+      key_contains:
+      - material
+      - fabric
+      - composition
+      join_all: true
+    transforms:
+    - strip
+    - normalize_whitespace
+  care_instructions:
+    sources:
+    - type: css
+      selector: '[data-testid="pdp-accordion-material_care"] dl > div:has(dt) dd'
+    - type: spec_table
+      key_contains:
+      - care
+      - wash
+      - clean
+      join_all: true
+    transforms:
+    - strip
+    - normalize_whitespace
+  specifications:
+    sources:
+    - type: css_kv
+      container: '[data-testid^="pdp-accordion-"] dl > div'
+      key_selector: dt
+      value_selector: dd
+    transforms:
+    - clean_dict
+  description:
+    sources:
+    - type: json_ld
+      path: Product.description
+    - type: meta
+      name: og:description
+    transforms:
+    - strip
+    - normalize_whitespace
+  retailer_product_type:
+    sources:
+    - type: css
+      selector: '[data-testid="pdp-leading-category-link-desktop"] a span'
+    - type: css
+      selector: '[data-testid="pdp-leading-category-link-mobile"] a span'
+    transforms:
+    - strip
+    - normalize_whitespace
+  sku:
+    sources:
+    - type: spec_table
+      key_contains:
+      - article number
+      - article
+      - sku
+      - product number
+      join_all: false
+    - type: json_ld
+      path: Product.sku
+    - type: json_ld
+      path: Product.productGroupID
+    transforms:
+    - strip
+    - normalize_whitespace
+  gallery_images:
+    sources:
+    - type: css_all
+      selector: '[data-testid^="product_gallery_vertical-media-grid-image-"]'
+      attr: src
+    - type: script_json
+      path: image
+    transforms:
+    - absolute_url
+    - dedupe_list
+  rating:
+    sources:
+    - type: json_ld
+      path: Product.aggregateRating.ratingValue
+    - type: css
+      selector: '[data-testid*="rating"]'
+    transforms:
+    - strip
+    - parse_float
+  review_count:
+    sources:
+    - type: json_ld
+      path: Product.aggregateRating.reviewCount
+    - type: json_ld
+      path: Product.aggregateRating.ratingCount
+    - type: css
+      selector: '[data-testid*="review-count"]'
+    transforms:
+    - strip
+    - parse_float

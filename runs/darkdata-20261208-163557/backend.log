@@ -1,0 +1,3 @@
+[2026-12-08 11:05:57 UTC] [darkdata-20261208-163557] [discover] [INFO] Initialized full pipeline run: darkdata-20261208-163557 (mode=live, target_pdps=25, url=https://www.bloomingdales.com/shop/womens-apparel/sweaters?id=12374)
+[2026-12-08 11:05:57 UTC] [darkdata-20261208-163557] [discover] [INFO] Fetching initial listing page: https://www.bloomingdales.com/shop/womens-apparel/sweaters?id=12374
+[2026-12-08 11:07:28 UTC] [darkdata-20261208-163557] [discover] [ERROR] Full pipeline stopped mid-run (handed off to team): Failed to fetch initial listing page https://www.bloomingdales.com/shop/womens-apparel/sweaters?id=12374: proxy gateway answered HTTP 502 (machines tried: MOB-PERLZ-LP654, MOB-PERLZ-LP464, MOB-PERLZ-LP713)

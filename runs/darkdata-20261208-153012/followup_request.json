@@ -1,0 +1,13 @@
+{
+  "timestamp": "2026-12-08T10:02:13.908040+00:00",
+  "run_id": "darkdata-20261208-153012",
+  "job_id": "4060038380ca",
+  "input_url": "https://www.bloomingdales.com/shop/womens-apparel/sweaters?id=12374",
+  "domain": "bloomingdales.com",
+  "retailer_name": "Bloomingdales",
+  "stopped_at_stage": "discover",
+  "stopped_at_agent": "scout",
+  "overall_progress_pct": 5,
+  "internal_reason": "Failed to fetch initial listing page https://www.bloomingdales.com/shop/womens-apparel/sweaters?id=12374: no answer from playwright via the proxy gateway within 113s",
+  "status": "pending_team_followup"
+}

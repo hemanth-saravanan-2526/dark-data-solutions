@@ -8,6 +8,7 @@ import {
   loginUser,
   logoutUser,
   pollJob,
+  signupUser,
   startUrlAnalysis,
   submitBrandApprovals,
 } from './api';
@@ -34,6 +35,7 @@ export const App: React.FC = () => {
   const [authRequired, setAuthRequired] = useState<boolean>(true);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [supportContactEmail, setSupportContactEmail] = useState<string>('');
+  const [selfSignupEnabled, setSelfSignupEnabled] = useState<boolean>(true);
   const [loginSubmitting, setLoginSubmitting] = useState<boolean>(false);
   const [loginError, setLoginError] = useState<string | null>(null);
 
@@ -65,6 +67,7 @@ export const App: React.FC = () => {
       const me = await fetchAuthMe();
       setAuthRequired(me.auth_required);
       setSupportContactEmail(me.support_contact_email || '');
+      setSelfSignupEnabled(me.self_signup_enabled ?? true);
       if (me.user) {
         setAuthUser(me.user);
       } else if (me.auth_required) {
@@ -122,6 +125,7 @@ export const App: React.FC = () => {
         if (!active) return;
         setAuthRequired(me.auth_required);
         setSupportContactEmail(me.support_contact_email || '');
+        setSelfSignupEnabled(me.self_signup_enabled ?? true);
         if (me.auth_required && !me.user) {
           setAuthUser(null);
           setView('login');
@@ -354,6 +358,8 @@ export const App: React.FC = () => {
               >
                 <LoginView
                   onLogin={handleLogin}
+                  onSignup={signupUser}
+                  selfSignupEnabled={selfSignupEnabled}
                   submitting={loginSubmitting}
                   error={loginError}
                 />

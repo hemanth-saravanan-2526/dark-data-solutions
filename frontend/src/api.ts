@@ -13,6 +13,8 @@ import type {
   ScrapeJobState,
   SheetsSyncResult,
   SheetsSyncStatus,
+  SignupPayload,
+  SignupResponse,
 } from './types';
 
 export class ApiError extends Error {
@@ -74,6 +76,16 @@ export async function logoutUser(): Promise<void> {
     body: JSON.stringify({}),
   });
   await handleJson<{ ok: boolean }>(res);
+}
+
+export async function signupUser(payload: SignupPayload): Promise<SignupResponse> {
+  const res = await fetch('./api/auth/signup', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return handleJson<SignupResponse>(res);
 }
 
 // ── Core Catalog Analysis APIs ───────────────────────────────────────────────

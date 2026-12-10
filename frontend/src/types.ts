@@ -333,6 +333,20 @@ export interface AuthMeResponse {
   auth_required: boolean;
   user: AuthUser | null;
   support_contact_email: string;
+  self_signup_enabled?: boolean;
+}
+
+export interface SignupPayload {
+  full_name: string;
+  email: string;
+  company_website: string;
+  website_confirm?: string;
+}
+
+export interface SignupResponse {
+  ok: boolean;
+  email: string;
+  message: string;
 }
 
 export interface SheetsSyncStatus {

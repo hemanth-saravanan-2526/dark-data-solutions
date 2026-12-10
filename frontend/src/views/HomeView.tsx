@@ -54,14 +54,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
     <div className="bg-white">
       {/* Hero Section — Clean White Editorial */}
       <section className="relative overflow-hidden border-b border-[#e5e5e5] bg-white">
-        <div className="relative mx-auto max-w-[1280px] px-4 py-14 sm:px-6 sm:py-20 lg:px-8">
-          <div className="grid grid-cols-1 items-center gap-12 lg:grid-cols-12">
+        <div className="relative mx-auto max-w-[1280px] px-4 py-10 sm:px-6 sm:py-12 lg:px-8 lg:py-12">
+          <div className="grid grid-cols-1 items-center gap-10 lg:grid-cols-[minmax(0,540px)_minmax(0,1fr)] lg:gap-7 xl:grid-cols-[640px_minmax(0,1fr)] xl:gap-7">
             {/* Left Copy & Single URL Input */}
             <motion.div
               initial={{ opacity: 0, y: 14 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.45 }}
-              className="min-w-0 lg:col-span-7"
+              className="min-w-0"
             >
               <span className="inline-flex items-center gap-2 rounded-[5px] border border-[#e5e5e5] bg-white px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.1em] text-[#d36500] shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
                 <Sparkles className="h-3.5 w-3.5 text-[#ff7a00]" />
@@ -226,7 +226,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               initial={{ opacity: 0, y: 18 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.55, delay: 0.08 }}
-              className="min-w-0 w-full lg:col-span-5 lg:justify-self-end"
+              className="min-w-0 w-full xl:w-[min(780px,calc(100%+max(0px,(100vw-1296px)/2)))]"
             >
               <HeroDarkDataShowcase />
             </motion.div>

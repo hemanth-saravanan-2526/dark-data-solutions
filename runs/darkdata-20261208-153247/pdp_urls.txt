@@ -1,0 +1,29 @@
+# run_id: darkdata-20261208-153247
+# input_url: https://www.asos.com/women/shoes/boots/cat/?cid=6455
+# resolved_sorted_url: https://www.asos.com/women/shoes/boots/cat/?cid=6455 (default_order)
+# N=2260, C=452, sampled=25, skips=5
+https://www.asos.com/asos-design/asos-design-alma-real-leather-smart-flat-ankle-boots-in-black/prd/210907050
+https://www.asos.com/asos-design/asos-design-charming-heeled-knee-boots-in-chocolate/prd/210804946
+https://www.asos.com/topshop/topshop-penny-real-suede-block-heel-pointed-ankle-boot-in-black/prd/211038768
+https://www.asos.com/asos-design/asos-design-castiel-kitten-heel-pull-on-knee-boots-in-black-leather-suede-mix/prd/210907059
+https://www.asos.com/raid/raid-carnie-block-heel-knee-boots-in-black/prd/210869568
+https://www.asos.com/hunter/hunter-original-tall-gloss-wellington-boots-in-chocolate-brown/prd/210917920
+https://www.asos.com/buffalo/buffalo-stacy-knee-high-biker-boots-in-black/prd/211524592
+https://www.asos.com/buffalo/buffalo-phantom-chelsea-boots-in-black/prd/211524648
+https://www.asos.com/new-look/new-look-faux-suede-slouchy-ankle-boot-in-brown/prd/211338785
+https://www.asos.com/mango/mango-100-leather-western-boot-in-brown/prd/211772181
+https://www.asos.com/kg-kurt-geiger/kg-kurt-geiger-adina-knee-boots-in-black/prd/212228640
+https://www.asos.com/dr-martens/dr-martens-buzz-high-boots-in-black-gloss/prd/211089586
+https://www.asos.com/seqwl/seqwl-cosy-mini-ankle-boots-in-chocolate/prd/210572100
+https://www.asos.com/dune-london/dune-london-tanvie-knee-high-boots-in-dark-tan/prd/211922507
+https://www.asos.com/steve-madden/steve-madden-gwyneth-knee-boots-in-black-leather/prd/210940144
+https://www.asos.com/topshop/topshop-kelly-paddle-toe-heeled-ankle-boot-in-red/prd/211334988
+https://www.asos.com/dune-london/dune-london-ori-ankle-boots-in-khaki/prd/211922516
+https://www.asos.com/bershka/bershka-fabric-high-heel-boots-in-black/prd/209845157
+https://www.asos.com/new-look-wide-fit/new-look-wide-fit-heeled-knee-boot-in-burgundy/prd/209384437
+https://www.asos.com/lauren-by-ralph-lauren/lauren-by-ralph-lauren-knee-high-heeled-boots-in-black/prd/211315128
+https://www.asos.com/carvela/carvela-jackpot-wide-fit-mid-ankle-boots-in-black/prd/209832124
+https://www.asos.com/dr-martens/dr-martens-buzz-hi-high-boots-in-snake-print/prd/211256664
+https://www.asos.com/public-desire/public-desire-katy-block-heel-knee-boots-in-burgundy/prd/209016771
+https://www.asos.com/seqwl-wide-fit/seqwl-wide-fit-fisher-block-heeled-mid-ankle-boots-in-black/prd/210568944
+https://www.asos.com/moon-boot/moon-boot-icon-low-nylon-boots-in-black/prd/209300902

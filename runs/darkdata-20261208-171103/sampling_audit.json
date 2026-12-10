@@ -1,0 +1,477 @@
+{
+  "captured_at": "2026-12-08T11:47:32.779532+00:00",
+  "category_url": "https://www.asos.com/women/accessories/belts/cat/?cid=6448",
+  "resolved_sorted_url": "https://www.asos.com/women/accessories/belts/cat/?cid=6448",
+  "sort_source": "default_order",
+  "core_product_types": [],
+  "max_per_brand": 3,
+  "raw_items_crawled": 469,
+  "duplicates_removed_by_product_id": 0,
+  "n": 469,
+  "c": 93,
+  "targets": [
+    {
+      "sample_index": 1,
+      "rank": 1,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 2,
+      "rank": 10,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 3,
+      "rank": 19,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 4,
+      "rank": 28,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 5,
+      "rank": 37,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 6,
+      "rank": 46,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 7,
+      "rank": 55,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 8,
+      "rank": 64,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 9,
+      "rank": 73,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 10,
+      "rank": 82,
+      "segment": "Best seller"
+    },
+    {
+      "sample_index": 11,
+      "rank": 94,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 12,
+      "rank": 119,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 13,
+      "rank": 144,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 14,
+      "rank": 169,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 15,
+      "rank": 194,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 16,
+      "rank": 219,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 17,
+      "rank": 244,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 18,
+      "rank": 269,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 19,
+      "rank": 294,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 20,
+      "rank": 319,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 21,
+      "rank": 344,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 22,
+      "rank": 369,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 23,
+      "rank": 394,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 24,
+      "rank": 419,
+      "segment": "Long tail"
+    },
+    {
+      "sample_index": 25,
+      "rank": 444,
+      "segment": "Long tail"
+    }
+  ],
+  "picks": [
+    {
+      "sample_index": 1,
+      "target_rank": 1,
+      "picked_rank": 1,
+      "segment": "Best seller",
+      "product_id": "205116643",
+      "url": "https://www.asos.com/asos-design/asos-design-half-moon-waist-and-hip-jeans-belt-in-black/prd/205116643",
+      "brand_raw": null,
+      "brand_canonical": "asos design",
+      "style_key": "half moon waist and hip jeans belt",
+      "product_type": "Home · Women · Accessories · ASOS DESIGN half moon waist and hip jeans belt in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 2,
+      "target_rank": 10,
+      "picked_rank": 10,
+      "segment": "Best seller",
+      "product_id": "211553927",
+      "url": "https://www.asos.com/pieces/pieces-faux-leather-gold-buckle-multi-keeper-belt-in-black/prd/211553927",
+      "brand_raw": null,
+      "brand_canonical": "pieces",
+      "style_key": "faux leather buckle keeper belt",
+      "product_type": "Home · Women · Accessories · Pieces faux leather gold buckle multi keeper belt in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 3,
+      "target_rank": 19,
+      "picked_rank": 19,
+      "segment": "Best seller",
+      "product_id": "209730357",
+      "url": "https://www.asos.com/designb-london/designb-london-vintage-style-velvet-chain-belt-in-black-and-gold/prd/209730357",
+      "brand_raw": null,
+      "brand_canonical": "designb london",
+      "style_key": "vintage style velvet chain belt in and",
+      "product_type": "Home · Women · Accessories · DesignB London vintage style velvet chain belt in black and gold",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 4,
+      "target_rank": 28,
+      "picked_rank": 28,
+      "segment": "Best seller",
+      "product_id": "209983708",
+      "url": "https://www.asos.com/new-look/new-look-oval-buckle-leather-look-belt-in-black/prd/209983708",
+      "brand_raw": null,
+      "brand_canonical": "new look",
+      "style_key": "oval buckle leather look belt",
+      "product_type": "Home · Women · Accessories · New Look oval buckle leather look belt in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 5,
+      "target_rank": 37,
+      "picked_rank": 37,
+      "segment": "Best seller",
+      "product_id": "211404073",
+      "url": "https://www.asos.com/topshop/topshop-bobbi-suedette-multi-keeper-belt-in-sand/prd/211404073",
+      "brand_raw": null,
+      "brand_canonical": "topshop",
+      "style_key": "bobbi suedette keeper belt",
+      "product_type": "Home · Women · Accessories · Topshop Bobbi suedette multi keeper belt in sand",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 6,
+      "target_rank": 46,
+      "picked_rank": 46,
+      "segment": "Best seller",
+      "product_id": "211453209",
+      "url": "https://www.asos.com/asos-design/asos-design-wide-chunky-waist-and-hip-buckle-belt-in-black/prd/211453209",
+      "brand_raw": null,
+      "brand_canonical": "asos design",
+      "style_key": "wide chunky waist and hip buckle belt",
+      "product_type": "Home · Women · Accessories · ASOS DESIGN wide chunky  waist and hip buckle belt in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 7,
+      "target_rank": 55,
+      "picked_rank": 55,
+      "segment": "Best seller",
+      "product_id": "210209749",
+      "url": "https://www.asos.com/barbour/barbour-maia-leather-belt-in-black/prd/210209749",
+      "brand_raw": null,
+      "brand_canonical": "barbour",
+      "style_key": "maia leather belt",
+      "product_type": "Home · Women · Accessories · Barbour Maia leather belt in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 8,
+      "target_rank": 64,
+      "picked_rank": 64,
+      "segment": "Best seller",
+      "product_id": "209983578",
+      "url": "https://www.asos.com/new-look/new-look-gold-metal-loop-belt-in-black/prd/209983578",
+      "brand_raw": null,
+      "brand_canonical": "new look",
+      "style_key": "metal loop belt",
+      "product_type": "Home · Women · Accessories · New Look gold metal loop belt in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 9,
+      "target_rank": 73,
+      "picked_rank": 73,
+      "segment": "Best seller",
+      "product_id": "210901151",
+      "url": "https://www.asos.com/kaiia/kaiia-exclusive-2-pack-belts-in-cow-print-and-brown-faux-suede/prd/210901151",
+      "brand_raw": null,
+      "brand_canonical": "kaiia",
+      "style_key": "exclusive 2 pack belts in cow print and faux suede",
+      "product_type": "Home · Women · Accessories · Kaiia exclusive 2 pack belts in cow print and brown faux suede",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 10,
+      "target_rank": 82,
+      "picked_rank": 82,
+      "segment": "Best seller",
+      "product_id": "211195133",
+      "url": "https://www.asos.com/mango/mango-faux-suede-classic-belt-in-black/prd/211195133",
+      "brand_raw": null,
+      "brand_canonical": "mango",
+      "style_key": "faux suede classic belt",
+      "product_type": "Home · Women · Accessories · Mango faux suede classic belt in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 11,
+      "target_rank": 94,
+      "picked_rank": 94,
+      "segment": "Long tail",
+      "product_id": "211243611",
+      "url": "https://www.asos.com/reclaimed-vintage/reclaimed-vintage-zebra-print-belt-in-black/prd/211243611",
+      "brand_raw": null,
+      "brand_canonical": "reclaimed vintage",
+      "style_key": "zebra print belt",
+      "product_type": "Home · Women · Accessories · Reclaimed Vintage zebra print belt in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 12,
+      "target_rank": 119,
+      "picked_rank": 119,
+      "segment": "Long tail",
+      "product_id": "211554071",
+      "url": "https://www.asos.com/pieces/pieces-patent-silver-buckle-belt-in-black/prd/211554071",
+      "brand_raw": null,
+      "brand_canonical": "pieces",
+      "style_key": "patent buckle belt",
+      "product_type": "Home · Women · Accessories · Pieces patent silver buckle belt in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 13,
+      "target_rank": 144,
+      "picked_rank": 144,
+      "segment": "Long tail",
+      "product_id": "211692841",
+      "url": "https://www.asos.com/asos-design/asos-design-waist-and-hip-square-buckle-belt-in-burgundy-snake/prd/211692841",
+      "brand_raw": null,
+      "brand_canonical": "asos design",
+      "style_key": "waist and hip square buckle belt",
+      "product_type": "Home · Women · Accessories · ASOS DESIGN waist and hip square buckle belt in burgundy snake",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 14,
+      "target_rank": 169,
+      "picked_rank": 169,
+      "segment": "Long tail",
+      "product_id": "211386780",
+      "url": "https://www.asos.com/mango/mango-oval-buckle-belt-in-leopard-print/prd/211386780",
+      "brand_raw": null,
+      "brand_canonical": "mango",
+      "style_key": "oval buckle belt in print",
+      "product_type": "Home · Women · Accessories · Mango oval buckle belt in leopard print",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 15,
+      "target_rank": 194,
+      "picked_rank": 194,
+      "segment": "Long tail",
+      "product_id": "210365104",
+      "url": "https://www.asos.com/my-accessories/my-accessories-minimal-classic-belt-in-black/prd/210365104",
+      "brand_raw": null,
+      "brand_canonical": "my accessories",
+      "style_key": "minimal classic belt",
+      "product_type": "Home · Women · Accessories · My Accessories minimal classic belt in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 16,
+      "target_rank": 219,
+      "picked_rank": 219,
+      "segment": "Long tail",
+      "product_id": "209420513",
+      "url": "https://www.asos.com/bershka/bershka-studded-leather-effect-belt-in-black/prd/209420513",
+      "brand_raw": null,
+      "brand_canonical": "bershka",
+      "style_key": "studded leather effect belt",
+      "product_type": "Home · Women · Accessories · Bershka Studded leather effect belt in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 17,
+      "target_rank": 244,
+      "picked_rank": 244,
+      "segment": "Long tail",
+      "product_id": "211374732",
+      "url": "https://www.asos.com/pullbear/pullbear-leather-effect-belt-in-cream/prd/211374732",
+      "brand_raw": null,
+      "brand_canonical": "pull&bear",
+      "style_key": "leather effect belt",
+      "product_type": "Home · Women · Accessories · Pull&Bear Leather effect belt in cream",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 18,
+      "target_rank": 269,
+      "picked_rank": 269,
+      "segment": "Long tail",
+      "product_id": "209844746",
+      "url": "https://www.asos.com/my-accessories/my-accessories-rope-belt-with-statement-flower-in-brown/prd/209844746",
+      "brand_raw": null,
+      "brand_canonical": "my accessories",
+      "style_key": "rope belt with statement flower in",
+      "product_type": "Home · Women · Accessories · My Accessories rope belt with statement flower in brown",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 19,
+      "target_rank": 294,
+      "picked_rank": 294,
+      "segment": "Long tail",
+      "product_id": "211499288",
+      "url": "https://www.asos.com/pullbear/pullbear-square-buckle-belt-in-brown/prd/211499288",
+      "brand_raw": null,
+      "brand_canonical": "pull&bear",
+      "style_key": "square buckle belt",
+      "product_type": "Home · Women · Accessories · Pull&Bear Square buckle belt in brown",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 20,
+      "target_rank": 319,
+      "picked_rank": 319,
+      "segment": "Long tail",
+      "product_id": "210244244",
+      "url": "https://www.asos.com/levis/levis-phoebe-croc-embossed-leather-belt-in-brown/prd/210244244",
+      "brand_raw": null,
+      "brand_canonical": "levi's",
+      "style_key": "phoebe croc embossed leather belt",
+      "product_type": "Home · Women · Accessories · Levi's phoebe croc embossed leather belt in brown",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 21,
+      "target_rank": 344,
+      "picked_rank": 344,
+      "segment": "Long tail",
+      "product_id": "209844916",
+      "url": "https://www.asos.com/my-accessories/my-accessories-wide-chunky-buckle-beltin-black/prd/209844916",
+      "brand_raw": null,
+      "brand_canonical": "my accessories",
+      "style_key": "wide chunky buckle belt nbsp in",
+      "product_type": "Home · Women · Accessories · My Accessories wide chunky buckle belt in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 22,
+      "target_rank": 369,
+      "picked_rank": 369,
+      "segment": "Long tail",
+      "product_id": "211045409",
+      "url": "https://www.asos.com/mango/mango-summer-chain-belt-in-gold/prd/211045409",
+      "brand_raw": null,
+      "brand_canonical": "mango",
+      "style_key": "summer chain belt",
+      "product_type": "Home · Women · Accessories · Mango summer chain belt in gold",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 23,
+      "target_rank": 394,
+      "picked_rank": 395,
+      "segment": "Long tail",
+      "product_id": "211997731",
+      "url": "https://www.asos.com/pullbear/pullbear-wide-oval-buckle-belt-in-grey/prd/211997731",
+      "brand_raw": null,
+      "brand_canonical": "pull&bear",
+      "style_key": "wide oval buckle belt",
+      "product_type": "Home · Women · Accessories · Pull&Bear Wide oval buckle belt in grey",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 24,
+      "target_rank": 419,
+      "picked_rank": 419,
+      "segment": "Long tail",
+      "product_id": "211620180",
+      "url": "https://www.asos.com/stradivarius/stradivarius-braided-buckle-belt-in-black/prd/211620180",
+      "brand_raw": null,
+      "brand_canonical": "stradivarius",
+      "style_key": "braided buckle belt",
+      "product_type": "Home · Women · Accessories · Stradivarius Braided buckle belt in black",
+      "brand_cap_relaxed": false
+    },
+    {
+      "sample_index": 25,
+      "target_rank": 444,
+      "picked_rank": 444,
+      "segment": "Long tail",
+      "product_id": "212165257",
+      "url": "https://www.asos.com/second-wave-vintage/vintage-2000s-dolce-gabbana-monogram-belt-size-w32/prd/212165257",
+      "brand_raw": null,
+      "brand_canonical": "second wave vintage",
+      "style_key": "vintage 2000s dolce gabbana monogram belt size w32",
+      "product_type": "Home · Women · Accessories · Vintage 2000s Dolce & Gabbana Monogram Belt Size W32",
+      "brand_cap_relaxed": false
+    }
+  ],
+  "skips": [
+    {
+      "target_sample_index": 23,
+      "target_rank": 394,
+      "skipped_rank": 394,
+      "product_id": "211453359",
+      "url": "https://www.asos.com/asos-design/asos-design-waist-and-hip-belt-with-square-buckle-in-tan/prd/211453359",
+      "rule": "5a_brand_cap",
+      "reason": "PDP brand 'asos design' already has 3/3 picks"
+    }
+  ]
+}
