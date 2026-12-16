@@ -232,6 +232,38 @@ _SESSION_MAX_AGE = 7 * 24 * 3600
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
 _SIGNUP_RATE_LIMIT = 5
 _SIGNUP_RATE_WINDOW_SECONDS = 3600
+_BLOCKED_PERSONAL_EMAIL_DOMAINS = frozenset(
+    {
+        "gmail.com",
+        "googlemail.com",
+        "yahoo.com",
+        "yahoo.co.uk",
+        "yahoo.co.in",
+        "yahoo.ca",
+        "yahoo.fr",
+        "yahoo.de",
+        "ymail.com",
+        "rocketmail.com",
+        "outlook.com",
+        "hotmail.com",
+        "hotmail.co.uk",
+        "live.com",
+        "msn.com",
+        "icloud.com",
+        "me.com",
+        "mac.com",
+        "aol.com",
+        "proton.me",
+        "protonmail.com",
+        "zoho.com",
+        "gmx.com",
+        "gmx.net",
+        "mail.com",
+        "rediffmail.com",
+        "inbox.com",
+        "fastmail.com",
+    }
+)
 
 
 def _is_self_signup_enabled() -> bool:
@@ -239,18 +271,14 @@ def _is_self_signup_enabled() -> bool:
     return val not in {"false", "0", "no", "off"}
 
 
-def _validate_company_website(raw: str) -> str:
-    val = (raw or "").strip()
-    if not val or any(ch.isspace() for ch in val):
-        raise ValueError("Please enter a valid company website.")
-    candidate = val if "://" in val else f"https://{val}"
-    parsed = urlparse(candidate)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc or "." not in parsed.netloc:
-        raise ValueError("Please enter a valid company website (e.g. https://company.com).")
-    host = parsed.netloc.split(":")[0]
-    if not host or host.startswith(".") or host.endswith("."):
-        raise ValueError("Please enter a valid company website (e.g. https://company.com).")
-    return candidate
+def _is_personal_email_domain(email: str) -> bool:
+    cleaned = (email or "").strip().lower()
+    if "@" not in cleaned:
+        return False
+    domain = cleaned.rsplit("@", 1)[1]
+    if domain in _BLOCKED_PERSONAL_EMAIL_DOMAINS:
+        return True
+    return domain.startswith(("yahoo.", "hotmail."))
 
 
 def _extract_client_ip(headers: dict[str, str] | None, fallback_ip: str = "local") -> str:
@@ -730,21 +758,22 @@ class WebApp:
                         "code": "RATE_LIMITED",
                     },
                 )
-            full_name = str(body.get("full_name") or "").strip()
-            if len(full_name) < 2:
-                return _json_response(
-                    HTTPStatus.BAD_REQUEST,
-                    {"error": "Please enter your full name."},
-                )
             if not _EMAIL_RE.match(submitted_email):
                 return _json_response(
                     HTTPStatus.BAD_REQUEST,
-                    {"error": "Please enter a valid work email address."},
+                    {"error": "Please enter a valid official email address."},
                 )
-            try:
-                company_website = _validate_company_website(str(body.get("company_website") or ""))
-            except ValueError as exc:
-                return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            if _is_personal_email_domain(submitted_email):
+                return _json_response(
+                    HTTPStatus.BAD_REQUEST,
+                    {
+                        "error": (
+                            "Please use your official company email address. "
+                            "Personal email providers like Gmail or Yahoo aren't accepted."
+                        ),
+                        "code": "PERSONAL_EMAIL_NOT_ALLOWED",
+                    },
+                )
 
             if self.auth_store.find_user_by_email(submitted_email) is not None:
                 return _json_response(
@@ -757,9 +786,9 @@ class WebApp:
 
             try:
                 user_dict, plain_pw = self.auth_store.create_user(
-                    company_website=company_website,
+                    company_website="",
                     email=submitted_email,
-                    full_name=full_name,
+                    full_name=str(body.get("full_name") or "").strip(),
                     special_access=False,
                     source="self_signup",
                     sheet_sync_pending=True,
@@ -784,13 +813,25 @@ class WebApp:
             _, err = self._require_user(headers, admin_only=True)
             if err is not None:
                 return err
+            admin_email = str(body.get("email") or "").strip()
+            admin_uid = str(body.get("user_id") or "").strip() or None
+            if not admin_email and not admin_uid:
+                return _json_response(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "Please enter a valid email address."},
+                )
+            if admin_email and not _EMAIL_RE.match(admin_email):
+                return _json_response(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "Please enter a valid email address."},
+                )
             try:
                 user_dict, plain_pw = self.auth_store.create_user(
-                    user_id=body.get("user_id"),
+                    user_id=admin_uid,
                     company_website=str(body.get("company_website") or ""),
-                    email=str(body.get("email") or ""),
+                    email=admin_email,
                     full_name=str(body.get("full_name") or ""),
-                    password=body.get("password"),
+                    password=str(body.get("password") or "").strip() or None,
                     special_access=bool(body.get("special_access", False)),
                     source="admin_portal",
                 )

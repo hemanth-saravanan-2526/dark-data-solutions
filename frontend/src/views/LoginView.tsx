@@ -2,17 +2,17 @@ import React, { useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowRight,
+  Building2,
   Check,
   Eye,
   EyeOff,
-  Globe,
   Lock,
   Mail,
   MailCheck,
-  Sparkles,
   User,
 } from 'lucide-react';
 import type { SignupPayload, SignupResponse } from '../types';
+import { EMAIL_PATTERN, isPersonalEmail } from '../utils/emailValidation';
 
 type AuthTabMode = 'signin' | 'signup';
 
@@ -23,8 +23,6 @@ interface LoginViewProps {
   submitting: boolean;
   error: string | null;
 }
-
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export const LoginView: React.FC<LoginViewProps> = ({
   onLogin,
@@ -41,10 +39,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
-  // Sign-Up state
-  const [fullName, setFullName] = useState('');
+  // Sign-Up state (Official Email only)
   const [email, setEmail] = useState('');
-  const [companyWebsite, setCompanyWebsite] = useState('');
   const [websiteConfirm, setWebsiteConfirm] = useState('');
   const [signupSubmitting, setSignupSubmitting] = useState(false);
   const [signupError, setSignupError] = useState<string | null>(null);
@@ -77,20 +73,15 @@ export const LoginView: React.FC<LoginViewProps> = ({
     e.preventDefault();
     if (!onSignup) return;
 
-    const cleanName = fullName.trim();
     const cleanEmail = email.trim();
-    const cleanWebsite = companyWebsite.trim();
-
-    if (cleanName.length < 2) {
-      setSignupError('Please enter your full name.');
-      return;
-    }
     if (!EMAIL_PATTERN.test(cleanEmail)) {
-      setSignupError('Please enter a valid work email address.');
+      setSignupError('Please enter a valid official email address.');
       return;
     }
-    if (!cleanWebsite || !cleanWebsite.includes('.')) {
-      setSignupError('Please enter a valid company website (e.g. https://company.com).');
+    if (isPersonalEmail(cleanEmail)) {
+      setSignupError(
+        "Please use your official company email address. Personal email providers like Gmail or Yahoo aren't accepted."
+      );
       return;
     }
 
@@ -98,15 +89,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
     setSignupError(null);
     try {
       const res = await onSignup({
-        full_name: cleanName,
         email: cleanEmail,
-        company_website: cleanWebsite,
         website_confirm: websiteConfirm,
       });
       setSignupSuccessEmail(res.email || cleanEmail);
-      setFullName('');
       setEmail('');
-      setCompanyWebsite('');
       setWebsiteConfirm('');
     } catch (err) {
       setSignupError(err instanceof Error ? err.message : 'Unable to complete sign-up.');
@@ -286,7 +273,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 <div className="mt-5 flex flex-wrap gap-2">
                   <span className="inline-flex items-center gap-1.5 rounded-[7px] border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11.5px] font-semibold text-emerald-700">
                     <Check className="h-3.5 w-3.5" />
-                    Details recorded
+                    Account created
                   </span>
                   <span className="inline-flex items-center gap-1.5 rounded-[7px] border border-[#ff7a00]/25 bg-[#fff7f2] px-2.5 py-1 text-[11.5px] font-semibold text-[#d36500]">
                     <Mail className="h-3.5 w-3.5" />
@@ -421,49 +408,20 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 exit={{ opacity: 0, x: -8 }}
                 transition={{ duration: 0.2 }}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <h2 className="font-editorial text-[28px] font-semibold text-black">
-                    Get started
-                  </h2>
-                  <span className="inline-flex items-center gap-1 rounded-[5px] border border-[#ff7a00]/25 bg-[#fff7f2] px-2 py-0.5 text-[10.5px] font-bold text-[#d36500]">
-                    <Sparkles className="h-3 w-3 text-[#ff7a00]" />
-                    1 Free Audit
-                  </span>
-                </div>
+                <h2 className="font-editorial text-[28px] font-semibold text-black">
+                  Get started
+                </h2>
                 <p className="mt-1 text-[13.5px] text-[#4a5b6d]">
-                  Enter your details and we&apos;ll email your login credentials.
+                  Enter your official work email to create your account.
                 </p>
 
-                <form onSubmit={handleSignUpSubmit} className="mt-5 space-y-3.5">
-                  <div>
-                    <label
-                      htmlFor="signup-full-name"
-                      className="mb-1.5 block text-[11px] font-bold uppercase tracking-[0.08em] text-[#4a5b6d]"
-                    >
-                      Full Name
-                    </label>
-                    <div className="relative flex items-center">
-                      <User className="pointer-events-none absolute left-3.5 h-4 w-4 text-[#4a5b6d]" />
-                      <input
-                        id="signup-full-name"
-                        type="text"
-                        autoComplete="name"
-                        value={fullName}
-                        onChange={(e) => setFullName(e.target.value)}
-                        disabled={signupSubmitting}
-                        placeholder="Jane Doe"
-                        className="w-full rounded-[10px] border border-[#d4d4d4] bg-[#fafafa] py-2.5 pl-10 pr-3.5 text-[14px] font-medium text-black placeholder-[#94a3b8] transition-all focus:border-[#ff7a00] focus:bg-white focus:outline-none focus:ring-4 focus:ring-[#ff7a00]/10"
-                        required
-                      />
-                    </div>
-                  </div>
-
+                <form onSubmit={handleSignUpSubmit} className="mt-5 space-y-4">
                   <div>
                     <label
                       htmlFor="signup-email"
                       className="mb-1.5 block text-[11px] font-bold uppercase tracking-[0.08em] text-[#4a5b6d]"
                     >
-                      Work Email
+                      Official Mail ID
                     </label>
                     <div className="relative flex items-center">
                       <Mail className="pointer-events-none absolute left-3.5 h-4 w-4 text-[#4a5b6d]" />
@@ -471,37 +429,26 @@ export const LoginView: React.FC<LoginViewProps> = ({
                         id="signup-email"
                         type="email"
                         autoComplete="email"
+                        autoFocus
                         value={email}
-                        onChange={(e) => setEmail(e.target.value)}
+                        onChange={(e) => {
+                          setEmail(e.target.value);
+                          if (signupError) setSignupError(null);
+                        }}
                         disabled={signupSubmitting}
-                        placeholder="jane@retailer.com"
+                        placeholder="name@company.com"
                         className="w-full rounded-[10px] border border-[#d4d4d4] bg-[#fafafa] py-2.5 pl-10 pr-3.5 text-[14px] font-medium text-black placeholder-[#94a3b8] transition-all focus:border-[#ff7a00] focus:bg-white focus:outline-none focus:ring-4 focus:ring-[#ff7a00]/10"
                         required
                       />
                     </div>
                   </div>
 
-                  <div>
-                    <label
-                      htmlFor="signup-website"
-                      className="mb-1.5 block text-[11px] font-bold uppercase tracking-[0.08em] text-[#4a5b6d]"
-                    >
-                      Company Website
-                    </label>
-                    <div className="relative flex items-center">
-                      <Globe className="pointer-events-none absolute left-3.5 h-4 w-4 text-[#4a5b6d]" />
-                      <input
-                        id="signup-website"
-                        type="text"
-                        autoComplete="url"
-                        value={companyWebsite}
-                        onChange={(e) => setCompanyWebsite(e.target.value)}
-                        disabled={signupSubmitting}
-                        placeholder="https://www.retailer.com"
-                        className="w-full rounded-[10px] border border-[#d4d4d4] bg-[#fafafa] py-2.5 pl-10 pr-3.5 text-[14px] font-medium text-black placeholder-[#94a3b8] transition-all focus:border-[#ff7a00] focus:bg-white focus:outline-none focus:ring-4 focus:ring-[#ff7a00]/10"
-                        required
-                      />
-                    </div>
+                  {/* Official Company Email Guidance Card */}
+                  <div className="flex items-center gap-2.5 rounded-[10px] border border-[#ff7a00]/20 bg-[#fffaf5] px-3.5 py-2.5">
+                    <Building2 className="h-4 w-4 shrink-0 text-[#ff7a00]" />
+                    <p className="text-[12.5px] text-[#4a5b6d]">
+                      Please use your <span className="font-semibold text-black">official company email</span>.
+                    </p>
                   </div>
 
                   {/* Honeypot field to quietly catch automated form bots */}
@@ -531,11 +478,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     {signupSubmitting ? (
                       <>
                         <span className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent" />
-                        <span>Submitting request...</span>
+                        <span>Creating account...</span>
                       </>
                     ) : (
                       <>
-                        <span>Request Access</span>
+                        <span>Create Account</span>
                         <ArrowRight className="h-4 w-4" />
                       </>
                     )}

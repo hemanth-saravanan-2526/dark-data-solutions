@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
+  Building2,
   Check,
   CheckCircle2,
   ClipboardCopy,
@@ -8,6 +10,7 @@ import {
   FolderOpen,
   Inbox,
   KeyRound,
+  Mail,
   Plus,
   RefreshCw,
   Search,
@@ -39,6 +42,7 @@ import {
   updateAdminUser,
   updateDeliveryQueueStatus,
 } from '../api';
+import { EMAIL_PATTERN, isPersonalEmail } from '../utils/emailValidation';
 
 type AdminTab = 'users' | 'runs' | 'delivery';
 
@@ -63,13 +67,6 @@ function formatDate(iso?: string | null): string {
     hour: '2-digit',
     minute: '2-digit',
   });
-}
-
-function randomPassword(): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
-  const pick = (n: number) =>
-    Array.from({ length: n }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
-  return `${pick(4)}-${pick(4)}-${pick(4)}`;
 }
 
 export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
@@ -97,10 +94,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
 
   // Create User Modal State
   const [createOpen, setCreateOpen] = useState(false);
-  const [newUserId, setNewUserId] = useState('');
-  const [newWebsite, setNewWebsite] = useState('');
   const [newEmail, setNewEmail] = useState('');
-  const [newPassword, setNewPassword] = useState(() => randomPassword());
   const [newSpecialAccess, setNewSpecialAccess] = useState(false); // OFF by default
   const [creatingUser, setCreatingUser] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -165,28 +159,20 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
 
   const handleCreateUserSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const uid = newUserId.trim();
-    const site = newWebsite.trim();
     const email = newEmail.trim();
-    if (!uid || !site || !email) {
-      setCreateError('Username, Company Website, and Email ID are all required.');
+    if (!EMAIL_PATTERN.test(email)) {
+      setCreateError('Please enter a valid email address.');
       return;
     }
     setCreatingUser(true);
     setCreateError(null);
     try {
       const res: CreateUserResponse = await createAdminUser({
-        user_id: uid,
-        company_website: site,
         email,
-        password: newPassword.trim() || undefined,
         special_access: newSpecialAccess,
       });
       setCreateOpen(false);
-      setNewUserId('');
-      setNewWebsite('');
       setNewEmail('');
-      setNewPassword(randomPassword());
       setNewSpecialAccess(false);
       setCredentialReveal({
         title: 'User Account Created',
@@ -407,7 +393,8 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setNewPassword(randomPassword());
+                  setNewEmail('');
+                  setNewSpecialAccess(false);
                   setCreateError(null);
                   setCreateOpen(true);
                 }}
@@ -979,7 +966,8 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                   Create New User
                 </h2>
                 <p className="mt-0.5 text-[12.5px] text-[#4a5b6d]">
-                  Account details sync automatically to your Google Sheet when connected.
+                  Enter an email ID — User ID &amp; password are generated automatically and logged to
+                  your Google Sheet.
                 </p>
               </div>
               <button
@@ -993,67 +981,45 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
 
             <form onSubmit={handleCreateUserSubmit} className="mt-5 space-y-4">
               <div>
-                <label className="mb-1 block text-[11px] font-bold uppercase tracking-[0.08em] text-[#4a5b6d]">
-                  Username (User ID) *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={newUserId}
-                  onChange={(e) => setNewUserId(e.target.value)}
-                  placeholder="e.g. john.smith or acme_boots"
-                  className="w-full rounded-[6px] border border-[#d4d4d4] px-3 py-2 text-[13.5px] text-black focus:border-[#ff7a00] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-[11px] font-bold uppercase tracking-[0.08em] text-[#4a5b6d]">
-                  Company Website *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={newWebsite}
-                  onChange={(e) => setNewWebsite(e.target.value)}
-                  placeholder="https://www.company.com"
-                  className="w-full rounded-[6px] border border-[#d4d4d4] px-3 py-2 text-[13.5px] text-black focus:border-[#ff7a00] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-[11px] font-bold uppercase tracking-[0.08em] text-[#4a5b6d]">
-                  Mail ID (Email) *
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={newEmail}
-                  onChange={(e) => setNewEmail(e.target.value)}
-                  placeholder="name@company.com"
-                  className="w-full rounded-[6px] border border-[#d4d4d4] px-3 py-2 text-[13.5px] text-black focus:border-[#ff7a00] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <div className="mb-1 flex items-center justify-between">
-                  <label className="text-[11px] font-bold uppercase tracking-[0.08em] text-[#4a5b6d]">
-                    Initial Password
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setNewPassword(randomPassword())}
-                    className="text-[11.5px] font-semibold text-[#d36500] hover:underline"
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="admin-create-email"
+                    className="block text-[11px] font-bold uppercase tracking-[0.08em] text-[#4a5b6d]"
                   >
-                    Regenerate
-                  </button>
+                    Mail ID *
+                  </label>
+                  <span className="inline-flex items-center gap-1 rounded-[4px] border border-[#ff7a00]/25 bg-[#fff7f2] px-1.5 py-0.5 text-[10px] font-bold text-[#d36500]">
+                    <Building2 className="h-3 w-3 text-[#ff7a00]" />
+                    Official Email Recommended
+                  </span>
                 </div>
-                <input
-                  type="text"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  className="w-full rounded-[6px] border border-[#d4d4d4] bg-[#f8f8f8] px-3 py-2 font-mono text-[13px] text-black focus:border-[#ff7a00] focus:bg-white focus:outline-none"
-                />
+                <div className="relative flex items-center">
+                  <Mail className="pointer-events-none absolute left-3 h-4 w-4 text-[#4a5b6d]" />
+                  <input
+                    id="admin-create-email"
+                    type="email"
+                    required
+                    autoFocus
+                    value={newEmail}
+                    onChange={(e) => {
+                      setNewEmail(e.target.value);
+                      if (createError) setCreateError(null);
+                    }}
+                    placeholder="name@company.com"
+                    className="w-full rounded-[8px] border border-[#d4d4d4] bg-[#fafafa] py-2.5 pl-9 pr-3 text-[13.5px] text-black focus:border-[#ff7a00] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#ff7a00]/15"
+                  />
+                </div>
               </div>
+
+              {isPersonalEmail(newEmail) && (
+                <div className="flex items-start gap-2 rounded-[8px] border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-900">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                  <span>
+                    This looks like a personal email domain. Official company emails are
+                    recommended, though you can still create this account.
+                  </span>
+                </div>
+              )}
 
               {/* Special Access Toggle (OFF by default) */}
               <div className="flex items-center justify-between gap-4 rounded-[10px] border border-[#e5e5e5] bg-[#f8f8f8] px-4 py-3">

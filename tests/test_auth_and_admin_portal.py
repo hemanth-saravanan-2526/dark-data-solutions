@@ -465,36 +465,29 @@ def test_self_signup_provisions_standard_user_syncs_sheet_and_enforces_safeguard
     assert st_me == 200
     assert json.loads(me_body)["self_signup_enabled"] is True
 
-    # 2. Validation failures return 400
-    st_bad_name, _, _, _ = app.handle_post(
-        "/api/auth/signup",
-        json.dumps({"full_name": "A", "email": "a@example.com", "company_website": "example.com"}).encode("utf-8"),
-        client_ip="10.0.0.1",
-    )
-    assert st_bad_name == 400
-
+    # 2. Validation failures return 400 (invalid email or personal webmail domains)
     st_bad_email, _, _, _ = app.handle_post(
         "/api/auth/signup",
-        json.dumps({"full_name": "Alice Smith", "email": "not-an-email", "company_website": "example.com"}).encode("utf-8"),
+        json.dumps({"email": "not-an-email"}).encode("utf-8"),
         client_ip="10.0.0.1",
     )
     assert st_bad_email == 400
 
-    st_bad_url, _, _, _ = app.handle_post(
-        "/api/auth/signup",
-        json.dumps({"full_name": "Alice Smith", "email": "alice@retailer.co.uk", "company_website": "invalid"}).encode("utf-8"),
-        client_ip="10.0.0.1",
-    )
-    assert st_bad_url == 400
+    for personal_addr in ["jane.doe@gmail.com", "shopper@yahoo.co.uk", "test@outlook.com"]:
+        st_pers, _, pers_body, _ = app.handle_post(
+            "/api/auth/signup",
+            json.dumps({"email": personal_addr}).encode("utf-8"),
+            client_ip="10.0.0.1",
+        )
+        assert st_pers == 400
+        assert json.loads(pers_body)["code"] == "PERSONAL_EMAIL_NOT_ALLOWED"
 
     # 3. Honeypot silently returns 200 without creating a user or writing to Sheet
     st_hp, _, hp_body, _ = app.handle_post(
         "/api/auth/signup",
         json.dumps(
             {
-                "full_name": "Bot User",
                 "email": "bot@spam.example",
-                "company_website": "spam.example",
                 "website_confirm": "http://spam-bot.example",
             }
         ).encode("utf-8"),
@@ -505,16 +498,10 @@ def test_self_signup_provisions_standard_user_syncs_sheet_and_enforces_safeguard
     assert app.auth_store.find_user_by_email("bot@spam.example") is None
     assert len(sheet_rows) == 0
 
-    # 4. Valid signup provisions Standard (1-run) user, pushes to Sheet with Login Sign-Up, omits password from response
+    # 4. Email-only signup provisions Standard (1-run) user, pushes to Sheet with blank Website/Name & Login Sign-Up source
     st_ok, _, ok_body, _ = app.handle_post(
         "/api/auth/signup",
-        json.dumps(
-            {
-                "full_name": "Sarah Jenkins",
-                "email": "sarah.jenkins@nordicboots.co.uk",
-                "company_website": "nordicboots.co.uk",
-            }
-        ).encode("utf-8"),
+        json.dumps({"email": "sarah.jenkins@nordicboots.co.uk"}).encode("utf-8"),
         client_ip="10.0.0.3",
     )
     assert st_ok == 201
@@ -530,14 +517,16 @@ def test_self_signup_provisions_standard_user_syncs_sheet_and_enforces_safeguard
     assert stored["special_access"] is False
     assert stored["run_limit"] == 1
     assert stored["source"] == "self_signup"
+    assert stored["company_website"] == ""
+    assert stored["full_name"] == ""
     assert stored["sheet_sync_pending"] is False
     assert stored["sheet_row_index"] == 2
 
     assert len(sheet_rows) == 1
     sheet_row = sheet_rows[0]["data"]
-    assert sheet_row["Full Name"] == "Sarah Jenkins"
+    assert sheet_row["Full Name"] == ""
     assert sheet_row["Email"] == "sarah.jenkins@nordicboots.co.uk"
-    assert sheet_row["Company Website"] == "https://nordicboots.co.uk"
+    assert sheet_row["Company Website"] == ""
     assert sheet_row["Access Type"] == "Standard"
     assert sheet_row["Source"] == "Login Sign-Up"
     assert sheet_row["Provisioning Status"] == "Ready"
@@ -556,13 +545,7 @@ def test_self_signup_provisions_standard_user_syncs_sheet_and_enforces_safeguard
     # 5. Duplicate email returns 409 Conflict
     st_dup, _, dup_body, _ = app.handle_post(
         "/api/auth/signup",
-        json.dumps(
-            {
-                "full_name": "Sarah Again",
-                "email": "SARAH.JENKINS@nordicboots.co.uk",
-                "company_website": "nordicboots.co.uk",
-            }
-        ).encode("utf-8"),
+        json.dumps({"email": "SARAH.JENKINS@nordicboots.co.uk"}).encode("utf-8"),
         client_ip="10.0.0.4",
     )
     assert st_dup == 409
@@ -572,43 +555,52 @@ def test_self_signup_provisions_standard_user_syncs_sheet_and_enforces_safeguard
     for i in range(5):
         st_r, _, _, _ = app.handle_post(
             "/api/auth/signup",
-            json.dumps(
-                {
-                    "full_name": f"Rate User {i}",
-                    "email": f"rate{i}@example.org",
-                    "company_website": "example.org",
-                }
-            ).encode("utf-8"),
+            json.dumps({"email": f"rate{i}@retailer-corp.org"}).encode("utf-8"),
             client_ip="192.168.10.50",
         )
         assert st_r == 201
     st_rl, _, rl_body, _ = app.handle_post(
         "/api/auth/signup",
-        json.dumps(
-            {
-                "full_name": "Rate Blocked",
-                "email": "rate_blocked@example.org",
-                "company_website": "example.org",
-            }
-        ).encode("utf-8"),
+        json.dumps({"email": "rate_blocked@retailer-corp.org"}).encode("utf-8"),
         client_ip="192.168.10.50",
     )
     assert st_rl == 429
     assert json.loads(rl_body)["code"] == "RATE_LIMITED"
 
-    # 7. Disabling ENABLE_SELF_SIGNUP returns 403 and updates /api/auth/me
+    # 7. Admin Portal email-only user creation (auto-generates user_id & password, keeps company_website blank,
+    #    and STILL allows personal email domains with no backend block)
+    _, _, _, adm_hdrs = app.handle_post(
+        "/api/auth/login",
+        json.dumps({"user_id": "rootadmin", "password": "SecretAdmin!2026"}).encode("utf-8"),
+    )
+    admin_cookie = _extract_cookie_header(adm_hdrs)
+
+    st_adm1, _, adm1_body, _ = app.handle_post(
+        "/api/admin/users",
+        json.dumps({"email": "alex@retailbrand.com", "special_access": False}).encode("utf-8"),
+        headers=admin_cookie,
+    )
+    assert st_adm1 == 201
+    adm1 = json.loads(adm1_body)
+    assert adm1["user"]["user_id"] == "alex"
+    assert adm1["user"]["company_website"] == ""
+    assert len(adm1["generated_password"]) >= 8
+
+    st_adm_pers, _, adm_pers_body, _ = app.handle_post(
+        "/api/admin/users",
+        json.dumps({"email": "tester@gmail.com", "special_access": False}).encode("utf-8"),
+        headers=admin_cookie,
+    )
+    assert st_adm_pers == 201
+    assert json.loads(adm_pers_body)["user"]["email"] == "tester@gmail.com"
+
+    # 8. Disabling ENABLE_SELF_SIGNUP returns 403 and updates /api/auth/me
     monkeypatch.setenv("ENABLE_SELF_SIGNUP", "false")
     _, _, me_disabled_body, _ = app.handle_get("/api/auth/me")
     assert json.loads(me_disabled_body)["self_signup_enabled"] is False
     st_dis, _, _, _ = app.handle_post(
         "/api/auth/signup",
-        json.dumps(
-            {
-                "full_name": "Disabled User",
-                "email": "disabled@example.org",
-                "company_website": "example.org",
-            }
-        ).encode("utf-8"),
+        json.dumps({"email": "disabled@retailer-corp.org"}).encode("utf-8"),
         client_ip="10.0.0.99",
     )
     assert st_dis == 403

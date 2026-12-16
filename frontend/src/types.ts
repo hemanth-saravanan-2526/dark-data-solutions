@@ -337,9 +337,7 @@ export interface AuthMeResponse {
 }
 
 export interface SignupPayload {
-  full_name: string;
   email: string;
-  company_website: string;
   website_confirm?: string;
 }
 
@@ -417,12 +415,12 @@ export interface DeliveryQueueItem {
 }
 
 export interface CreateUserPayload {
-  user_id?: string;
-  company_website: string;
   email: string;
+  special_access: boolean;
+  user_id?: string;
+  company_website?: string;
   full_name?: string;
   password?: string;
-  special_access: boolean;
 }
 
 export interface CreateUserResponse {
