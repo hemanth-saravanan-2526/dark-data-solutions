@@ -17,6 +17,7 @@ import {
   Sheet,
   Shield,
   Sparkles,
+  StopCircle,
   UserPlus,
   Users,
   X,
@@ -28,6 +29,7 @@ import type {
   CreateUserResponse,
   DeliveryQueueItem,
   DeliveryStatus,
+  EmailServiceStatus,
   SheetsSyncStatus,
 } from '../types';
 import {
@@ -38,6 +40,9 @@ import {
   fetchDeliveryQueue,
   grantAdminUserRun,
   resetAdminUserPassword,
+  sendAdminTestEmail,
+  sendAdminUserEmail,
+  stopAdminRun,
   triggerSheetsSync,
   updateAdminUser,
   updateDeliveryQueueStatus,
@@ -81,6 +86,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   const [runs, setRuns] = useState<AdminRunRecord[]>([]);
   const [deliveryQueue, setDeliveryQueue] = useState<DeliveryQueueItem[]>([]);
   const [sheetsStatus, setSheetsStatus] = useState<SheetsSyncStatus | null>(null);
+  const [emailStatus, setEmailStatus] = useState<EmailServiceStatus | null>(null);
 
   const [userSearch, setUserSearch] = useState('');
   const [runSearch, setRunSearch] = useState('');
@@ -96,8 +102,18 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   const [createOpen, setCreateOpen] = useState(false);
   const [newEmail, setNewEmail] = useState('');
   const [newSpecialAccess, setNewSpecialAccess] = useState(false); // OFF by default
+  const [newSendEmail, setNewSendEmail] = useState(false);
   const [creatingUser, setCreatingUser] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+
+  // Test Email Modal State
+  const [testEmailOpen, setTestEmailOpen] = useState(false);
+  const [testEmailAddress, setTestEmailAddress] = useState('');
+  const [sendingTestEmail, setSendingTestEmail] = useState(false);
+  const [testEmailResult, setTestEmailResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
 
   // One-time Credential Reveal Banner/Modal (Create or Password Reset)
   const [credentialReveal, setCredentialReveal] = useState<{
@@ -108,8 +124,12 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
     specialAccess: boolean;
     sheetSynced: boolean;
     sheetError: string | null;
+    emailSent?: boolean;
+    emailError?: string | null;
   } | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [sendingEmailUserId, setSendingEmailUserId] = useState<string | null>(null);
+  const [stoppingRunId, setStoppingRunId] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     try {
@@ -122,6 +142,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
       setOverview(ov);
       setUsers(usrRes.users);
       setSheetsStatus(usrRes.sheets || ov.sheets);
+      setEmailStatus(usrRes.email || ov.email || null);
       setRuns(runsList);
       setDeliveryQueue(queueList);
     } catch (err: unknown) {
@@ -170,6 +191,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
       const res: CreateUserResponse = await createAdminUser({
         email,
         special_access: newSpecialAccess,
+        send_email: newSendEmail,
       });
       setCreateOpen(false);
       setNewEmail('');
@@ -182,6 +204,8 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
         specialAccess: res.user.special_access,
         sheetSynced: res.sheet_synced,
         sheetError: res.sheet_error,
+        emailSent: res.email_sent,
+        emailError: res.email_error,
       });
       await loadAll();
     } catch (err) {
@@ -261,6 +285,105 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
     }
   };
 
+  const handleSendRevealEmail = async () => {
+    if (!credentialReveal || !credentialReveal.email) return;
+    setSendingEmailUserId(credentialReveal.userId);
+    try {
+      const res = await sendAdminUserEmail(credentialReveal.userId, credentialReveal.password);
+      setCredentialReveal((prev) =>
+        prev
+          ? {
+              ...prev,
+              emailSent: res.email_sent,
+              emailError: res.email_error,
+              sheetSynced: res.sheet_synced || prev.sheetSynced,
+            }
+          : prev
+      );
+      await loadAll();
+    } catch (err) {
+      setCredentialReveal((prev) =>
+        prev
+          ? {
+              ...prev,
+              emailSent: false,
+              emailError: err instanceof Error ? err.message : 'Failed to send login email.',
+            }
+          : prev
+      );
+    } finally {
+      setSendingEmailUserId(null);
+    }
+  };
+
+  const handleSendRowEmail = async (u: AuthUser) => {
+    if (!u.email) {
+      setBannerMessage({ type: 'error', text: `${u.user_id} does not have an email address.` });
+      return;
+    }
+    const confirmed = window.confirm(
+      `Generate a fresh password for ${u.user_id} and email login details to ${u.email}?`
+    );
+    if (!confirmed) return;
+
+    setSendingEmailUserId(u.user_id);
+    try {
+      const res = await sendAdminUserEmail(u.user_id);
+      if (res.generated_password) {
+        setCredentialReveal({
+          title: res.email_sent ? 'Credentials Emailed' : 'Password Reset (Email Pending)',
+          userId: res.user.user_id,
+          password: res.generated_password,
+          email: res.user.email,
+          specialAccess: res.user.special_access,
+          sheetSynced: res.sheet_synced,
+          sheetError: res.sheet_error,
+          emailSent: res.email_sent,
+          emailError: res.email_error,
+        });
+      }
+      setBannerMessage({
+        type: res.email_sent ? 'success' : 'error',
+        text: res.email_sent
+          ? `Login details sent to ${u.email}.`
+          : `Could not send email: ${res.email_error || 'SMTP not configured in .env'}`,
+      });
+      await loadAll();
+    } catch (err) {
+      setBannerMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to send login email.',
+      });
+    } finally {
+      setSendingEmailUserId(null);
+    }
+  };
+
+  const handleSendTestEmailSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const target = testEmailAddress.trim();
+    if (!EMAIL_PATTERN.test(target)) {
+      setTestEmailResult({ ok: false, message: 'Please enter a valid recipient email address.' });
+      return;
+    }
+    setSendingTestEmail(true);
+    setTestEmailResult(null);
+    try {
+      const res = await sendAdminTestEmail(target);
+      setTestEmailResult({
+        ok: true,
+        message: `Test email delivered cleanly to ${res.to_email || target}.`,
+      });
+    } catch (err) {
+      setTestEmailResult({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Test email delivery failed.',
+      });
+    } finally {
+      setSendingTestEmail(false);
+    }
+  };
+
   const handleSyncSheets = async () => {
     setSyncingSheets(true);
     try {
@@ -303,6 +426,33 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
         type: 'error',
         text: err instanceof Error ? err.message : 'Could not update delivery status.',
       });
+    }
+  };
+
+  const handleStopRun = async (r: AdminRunRecord) => {
+    const label = r.retailer_name || r.domain || r.run_id;
+    const confirmed = window.confirm(
+      `Stop the ongoing run for ${label} (${r.run_id})? No further scraping or LLM calls will execute.`
+    );
+    if (!confirmed) return;
+
+    setStoppingRunId(r.run_id);
+    try {
+      const res = await stopAdminRun(r.run_id);
+      setBannerMessage({
+        type: 'success',
+        text: res.was_active
+          ? `Stopped active run ${r.run_id} (${label}).`
+          : `Marked run ${r.run_id} as stopped.`,
+      });
+      await loadAll();
+    } catch (err) {
+      setBannerMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to stop run.',
+      });
+    } finally {
+      setStoppingRunId(null);
     }
   };
 
@@ -360,6 +510,18 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                       : 'Google Sheet Connected'
                     : 'Google Sheet Bridge Not Configured (.env)'}
                 </span>
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-[3px] border px-2 py-0.5 text-[10.5px] font-semibold ${
+                    emailStatus?.configured
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                      : 'border-[#e5e5e5] bg-[#f8f8f8] text-[#4a5b6d]'
+                  }`}
+                >
+                  <Mail className="h-3 w-3" />
+                  {emailStatus?.configured
+                    ? `Email Ready (${emailStatus.provider})`
+                    : 'Email Not Configured (.env)'}
+                </span>
               </div>
               <h1 className="mt-2 font-editorial text-[30px] font-semibold leading-tight text-black sm:text-[34px]">
                 User Access &amp; Platform Operations
@@ -393,8 +555,22 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  setTestEmailAddress('');
+                  setTestEmailResult(null);
+                  setTestEmailOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-[6px] border border-[#e5e5e5] bg-[#f8f8f8] px-3.5 py-2.5 text-[13px] font-semibold text-[#212121] transition-colors hover:border-[#adbed0] hover:bg-[#f2f3f5]"
+              >
+                <Mail className="h-4 w-4 text-[#4a5b6d]" />
+                <span>Test Email</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
                   setNewEmail('');
                   setNewSpecialAccess(false);
+                  setNewSendEmail(Boolean(emailStatus?.configured));
                   setCreateError(null);
                   setCreateOpen(true);
                 }}
@@ -674,6 +850,21 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                                   ? `Sheet Row #${u.sheet_row_index}`
                                   : 'Local'}
                             </span>
+                            {u.welcome_email_sent_at ? (
+                              <span
+                                title={`Sent ${formatDate(u.welcome_email_sent_at)}`}
+                                className="text-[11px] font-medium text-emerald-700"
+                              >
+                                Email sent
+                              </span>
+                            ) : u.welcome_email_error ? (
+                              <span
+                                title={u.welcome_email_error}
+                                className="text-[11px] font-medium text-red-600"
+                              >
+                                Email failed
+                              </span>
+                            ) : null}
                           </div>
                         </td>
                         <td className="px-4 py-3 align-middle text-[12px] text-[#4a5b6d]">
@@ -690,6 +881,20 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                               >
                                 <Plus className="h-3 w-3" />
                                 <span>1 Run</span>
+                              </button>
+                            )}
+                            {u.email && (
+                              <button
+                                type="button"
+                                disabled={sendingEmailUserId === u.user_id}
+                                onClick={() => handleSendRowEmail(u)}
+                                title="Generate new password and email login details"
+                                className="inline-flex items-center gap-1 rounded border border-[#e5e5e5] bg-white px-2 py-1 text-[11.5px] font-semibold text-[#212121] hover:border-[#ff7a00] hover:text-[#d36500] disabled:opacity-50"
+                              >
+                                <Mail className="h-3 w-3" />
+                                <span>
+                                  {sendingEmailUserId === u.user_id ? 'Sending...' : 'Send Mail'}
+                                </span>
                               </button>
                             )}
                             <button
@@ -735,6 +940,14 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={loadAll}
+                  className="inline-flex items-center gap-1.5 rounded-[6px] border border-[#e5e5e5] bg-[#f8f8f8] px-3 py-2 text-[12.5px] font-semibold text-[#212121] hover:border-[#adbed0] hover:bg-[#f2f3f5]"
+                >
+                  <RefreshCw className="h-3.5 w-3.5 text-[#4a5b6d]" />
+                  <span>Refresh</span>
+                </button>
                 <select
                   value={runStatusFilter}
                   onChange={(e) => setRunStatusFilter(e.target.value)}
@@ -743,6 +956,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                   <option value="all">All Statuses</option>
                   <option value="completed">Completed</option>
                   <option value="running">Running</option>
+                  <option value="cancelled">Stopped</option>
                   <option value="assisted_followup">Team Delivery Queue</option>
                 </select>
                 <div className="relative w-full sm:w-64">
@@ -805,10 +1019,16 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                                   ? 'bg-[#fff7f2] text-[#d36500]'
                                   : r.status === 'running' || r.status === 'queued'
                                     ? 'bg-blue-50 text-blue-700'
-                                    : 'bg-[#f2f3f5] text-[#4a5b6d]'
+                                    : r.status === 'cancelled'
+                                      ? 'bg-red-50 text-red-700'
+                                      : 'bg-[#f2f3f5] text-[#4a5b6d]'
                             }`}
                           >
-                            {r.status === 'assisted_followup' ? 'Team Delivery Queue' : r.status}
+                            {r.status === 'assisted_followup'
+                              ? 'Team Delivery Queue'
+                              : r.status === 'cancelled'
+                                ? 'Stopped'
+                                : r.status}
                           </span>
                         </td>
                         <td className="px-4 py-3 align-middle font-semibold tabular-nums text-black">
@@ -819,6 +1039,19 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                         </td>
                         <td className="px-4 py-3 align-middle text-right">
                           <div className="inline-flex items-center gap-2">
+                            {(r.status === 'running' || r.status === 'queued') && (
+                              <button
+                                type="button"
+                                disabled={stoppingRunId === r.run_id}
+                                onClick={() => handleStopRun(r)}
+                                className="inline-flex items-center gap-1 rounded-[5px] border border-red-200 bg-red-50 px-3 py-1.5 text-[12px] font-bold text-red-700 transition-colors hover:bg-red-100 disabled:opacity-60"
+                              >
+                                <StopCircle className="h-3.5 w-3.5" />
+                                <span>
+                                  {stoppingRunId === r.run_id ? 'Stopping...' : 'Stop Run'}
+                                </span>
+                              </button>
+                            )}
                             {r.has_dashboard && (
                               <button
                                 type="button"
@@ -1046,6 +1279,33 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                 </button>
               </div>
 
+              {/* Send Login Email Toggle */}
+              <div className="flex items-center justify-between gap-4 rounded-[10px] border border-[#e5e5e5] bg-[#f8f8f8] px-4 py-3">
+                <div>
+                  <p className="text-[13px] font-bold text-black">Send login details via email</p>
+                  <p className="text-[11.5px] text-[#4a5b6d]">
+                    {emailStatus?.configured
+                      ? 'Automatically emails the User ID, password, and portal link.'
+                      : 'Configure SMTP in .env to enable automated sending.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={newSendEmail}
+                  onClick={() => setNewSendEmail((prev) => !prev)}
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                    newSendEmail ? 'bg-[#ff7a00]' : 'bg-[#cccccc]'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                      newSendEmail ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
               {createError && (
                 <div className="rounded-[6px] border border-red-200 bg-red-50 px-3 py-2 text-[12.5px] font-medium text-red-700">
                   {createError}
@@ -1090,6 +1350,18 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                   ? `Local account saved (Google Sheet note: ${credentialReveal.sheetError}).`
                   : 'Local account saved.'}
             </p>
+
+            {credentialReveal.emailSent ? (
+              <div className="mt-3 flex items-center gap-2 rounded-[8px] border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12px] font-medium text-emerald-800">
+                <Mail className="h-4 w-4 shrink-0 text-emerald-600" />
+                <span>Login email sent to {credentialReveal.email}.</span>
+              </div>
+            ) : credentialReveal.emailError ? (
+              <div className="mt-3 flex items-start gap-2 rounded-[8px] border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-900">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                <span>Email not sent: {credentialReveal.emailError}</span>
+              </div>
+            ) : null}
 
             <div className="mt-4 space-y-2.5 rounded-[12px] border border-[#e5e5e5] bg-[#f8f8f8] p-4">
               <div className="flex items-center justify-between gap-2">
@@ -1139,7 +1411,24 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
               </div>
             </div>
 
-            <div className="mt-5 flex justify-end">
+            <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
+              {credentialReveal.email && !credentialReveal.emailSent && (
+                <button
+                  type="button"
+                  disabled={sendingEmailUserId === credentialReveal.userId}
+                  onClick={handleSendRevealEmail}
+                  className="inline-flex items-center gap-1.5 rounded-[6px] border border-[#ff7a00] bg-[#fff7f2] px-4 py-2 text-[13px] font-bold text-[#d36500] hover:bg-[#ffedd5] disabled:opacity-60"
+                >
+                  <Mail className="h-3.5 w-3.5" />
+                  <span>
+                    {sendingEmailUserId === credentialReveal.userId
+                      ? 'Sending...'
+                      : credentialReveal.emailError
+                        ? 'Retry Email'
+                        : 'Send Login Email'}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setCredentialReveal(null)}
@@ -1148,6 +1437,82 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                 Done
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* TEST EMAIL MODAL */}
+      {testEmailOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[1px]">
+          <div className="w-full max-w-[440px] rounded-[20px] border border-[#e5e5e5] bg-white p-6 shadow-2xl sm:p-7">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="font-editorial text-[22px] font-semibold text-black">
+                  Verify Server Email Setup
+                </h2>
+                <p className="mt-0.5 text-[12.5px] text-[#4a5b6d]">
+                  Send a test email to confirm your `.env` SMTP credentials work.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTestEmailOpen(false)}
+                className="rounded p-1 text-[#4a5b6d] hover:bg-[#f2f3f5] hover:text-black"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSendTestEmailSubmit} className="mt-4 space-y-3.5">
+              <div>
+                <label
+                  htmlFor="admin-test-email"
+                  className="mb-1 block text-[11px] font-bold uppercase tracking-[0.08em] text-[#4a5b6d]"
+                >
+                  Recipient Email *
+                </label>
+                <input
+                  id="admin-test-email"
+                  type="email"
+                  required
+                  autoFocus
+                  value={testEmailAddress}
+                  onChange={(e) => setTestEmailAddress(e.target.value)}
+                  placeholder="you@company.com"
+                  className="w-full rounded-[8px] border border-[#d4d4d4] bg-[#fafafa] px-3 py-2.5 text-[13.5px] text-black focus:border-[#ff7a00] focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              {testEmailResult && (
+                <div
+                  className={`rounded-[8px] border px-3 py-2 text-[12.5px] font-medium ${
+                    testEmailResult.ok
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                      : 'border-red-200 bg-red-50 text-red-700'
+                  }`}
+                >
+                  {testEmailResult.message}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setTestEmailOpen(false)}
+                  className="rounded-[6px] border border-[#e5e5e5] px-4 py-2 text-[13px] font-semibold text-[#4a5b6d] hover:bg-[#f2f3f5]"
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  disabled={sendingTestEmail}
+                  className="inline-flex items-center gap-1.5 rounded-[6px] bg-[#ff7a00] px-4 py-2 text-[13px] font-bold text-white hover:bg-[#e56d00] disabled:opacity-60"
+                >
+                  <Mail className="h-3.5 w-3.5" />
+                  <span>{sendingTestEmail ? 'Sending...' : 'Send Test Email'}</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

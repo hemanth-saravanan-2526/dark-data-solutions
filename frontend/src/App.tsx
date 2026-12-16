@@ -167,7 +167,12 @@ export const App: React.FC = () => {
   // Poll active multi-agent job cleanly
   useEffect(() => {
     if (view !== 'running' || !activeJob) return;
-    if (activeJob.status === 'completed' || activeJob.status === 'failed' || activeJob.team_followup) {
+    if (
+      activeJob.status === 'completed' ||
+      activeJob.status === 'failed' ||
+      activeJob.status === 'cancelled' ||
+      activeJob.team_followup
+    ) {
       return;
     }
 
@@ -182,7 +187,7 @@ export const App: React.FC = () => {
           await refreshAuthUser();
           await refreshDashboards();
           await openDashboard(next.run_id);
-        } else if (next.status === 'failed' || next.team_followup) {
+        } else if (next.status === 'failed' || next.status === 'cancelled' || next.team_followup) {
           window.clearInterval(timer);
           await refreshAuthUser();
         }

@@ -155,6 +155,8 @@ class AuthStore:
                 sheet_row_index INTEGER NULL,
                 sheet_sync_pending INTEGER DEFAULT 0,
                 pending_sheet_password TEXT NULL,
+                welcome_email_sent_at TEXT NULL,
+                welcome_email_error TEXT NULL,
                 created_at TEXT NOT NULL,
                 last_login_at TEXT NULL
             );
@@ -198,6 +200,13 @@ class AuthStore:
             );
             """
         )
+        existing_cols = {
+            r["name"] for r in self._conn.execute("PRAGMA table_info(users)").fetchall()
+        }
+        if "welcome_email_sent_at" not in existing_cols:
+            self._conn.execute("ALTER TABLE users ADD COLUMN welcome_email_sent_at TEXT NULL")
+        if "welcome_email_error" not in existing_cols:
+            self._conn.execute("ALTER TABLE users ADD COLUMN welcome_email_error TEXT NULL")
         self._conn.commit()
 
     def close(self) -> None:
@@ -278,6 +287,8 @@ class AuthStore:
             "source": row["source"] or "admin_portal",
             "sheet_row_index": row["sheet_row_index"],
             "sheet_sync_pending": bool(row["sheet_sync_pending"]),
+            "welcome_email_sent_at": row["welcome_email_sent_at"],
+            "welcome_email_error": row["welcome_email_error"],
             "created_at": row["created_at"],
             "last_login_at": row["last_login_at"],
         }
@@ -578,6 +589,27 @@ class AuthStore:
             )
             self._conn.commit()
 
+    def record_email_delivery(
+        self,
+        user_id: str,
+        *,
+        sent: bool,
+        error: str | None = None,
+    ) -> None:
+        cleaned_err = (error or "").strip()[:500] if not sent else None
+        now_iso = _utc_now_iso() if sent else None
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE users
+                SET welcome_email_sent_at = CASE WHEN ? IS NOT NULL THEN ? ELSE welcome_email_sent_at END,
+                    welcome_email_error = ?
+                WHERE user_id_lower = ?
+                """,
+                (now_iso, now_iso, cleaned_err, (user_id or "").strip().lower()),
+            )
+            self._conn.commit()
+
     def reserve_run_slot(
         self,
         *,
@@ -652,6 +684,14 @@ class AuthStore:
                 params,
             )
             self._conn.commit()
+
+    def get_run_record(self, run_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM user_runs WHERE run_id = ? LIMIT 1",
+                (run_id,),
+            ).fetchone()
+            return dict(row) if row is not None else None
 
     def record_delivery_queue_item(
         self,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import smtplib
 import sqlite3
 import time
 from http.cookies import SimpleCookie
@@ -19,6 +20,7 @@ from darkdata_scraper.phase2.models import (
     DashboardMeta,
 )
 from darkdata_scraper.web.auth_store import AuthStore, verify_password
+from darkdata_scraper.web.email_service import render_login_credentials_email
 from darkdata_scraper.web.server import WebApp
 
 
@@ -435,6 +437,7 @@ def test_self_signup_provisions_standard_user_syncs_sheet_and_enforces_safeguard
     monkeypatch.setenv("GOOGLE_APPS_SCRIPT_SECRET", "bridge-secret-xyz")
     monkeypatch.setenv("GOOGLE_SHEET_TAB_NAME", "Users")
     monkeypatch.setenv("ENABLE_SELF_SIGNUP", "true")
+    monkeypatch.setenv("EMAIL_PROVIDER", "disabled")
 
     sheet_rows: list[dict] = []
 
@@ -505,6 +508,7 @@ def test_self_signup_provisions_standard_user_syncs_sheet_and_enforces_safeguard
         client_ip="10.0.0.3",
     )
     assert st_ok == 201
+    app.wait_for_background_tasks()
     ok_res = json.loads(ok_body)
     assert ok_res["ok"] is True
     assert ok_res["email"] == "sarah.jenkins@nordicboots.co.uk"
@@ -559,6 +563,7 @@ def test_self_signup_provisions_standard_user_syncs_sheet_and_enforces_safeguard
             client_ip="192.168.10.50",
         )
         assert st_r == 201
+    app.wait_for_background_tasks()
     st_rl, _, rl_body, _ = app.handle_post(
         "/api/auth/signup",
         json.dumps({"email": "rate_blocked@retailer-corp.org"}).encode("utf-8"),
@@ -604,3 +609,400 @@ def test_self_signup_provisions_standard_user_syncs_sheet_and_enforces_safeguard
         client_ip="10.0.0.99",
     )
     assert st_dis == 403
+
+
+@responses.activate
+def test_automated_emails_for_signup_admin_create_resend_and_test_endpoint(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # 1. Compact email template rendering
+    subj, text_body, html_body = render_login_credentials_email(
+        user_id="sarah.jenkins",
+        password="Xk7M-9pQr-2vTn",
+        portal_url="https://darkdata.example.com",
+    )
+    assert "login details" in subj.lower()
+    assert "Hi there," in text_body
+    assert "sarah.jenkins" in text_body and "Xk7M-9pQr-2vTn" in text_body
+    assert "https://darkdata.example.com" in text_body
+    assert "https://darkdata.example.com" in html_body
+    assert len(text_body) < 300
+
+    # 2. Legacy SQLite migration adds welcome_email columns without data loss
+    legacy_db = tmp_path / "data" / "legacy.db"
+    legacy_db.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(legacy_db))
+    conn.execute(
+        """
+        CREATE TABLE users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT UNIQUE NOT NULL,
+            user_id_lower TEXT UNIQUE NOT NULL,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL,
+            full_name TEXT DEFAULT '',
+            company_website TEXT DEFAULT '',
+            email TEXT DEFAULT '',
+            email_lower TEXT DEFAULT '',
+            is_active INTEGER DEFAULT 1,
+            run_limit INTEGER NULL,
+            source TEXT DEFAULT 'admin_portal',
+            sheet_row_index INTEGER NULL,
+            sheet_sync_pending INTEGER DEFAULT 0,
+            pending_sheet_password TEXT NULL,
+            created_at TEXT NOT NULL,
+            last_login_at TEXT NULL
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+    migrated_store = AuthStore(db_path=legacy_db)
+    assert migrated_store.get_user("admin") is not None
+    migrated_store.close()
+
+    # 3. Mock SMTP & Apps Script
+    sent_messages: list[dict] = []
+
+    class _FakeSMTPSSL:
+        def __init__(self, host, port, timeout=10):
+            self.host = host
+            self.port = port
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def login(self, user, password):
+            assert user == "noreply@darkdata.co"
+            assert password == "app-secret-pw"
+
+        def send_message(self, msg):
+            sent_messages.append(
+                {
+                    "mode": "ssl",
+                    "to": msg["To"],
+                    "subject": msg["Subject"],
+                    "body": msg.get_body(preferencelist=("plain",)).get_content(),
+                }
+            )
+
+    class _FakeSMTPStartTLS:
+        def __init__(self, host, port, timeout=10):
+            self.started_tls = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def ehlo(self):
+            return None
+
+        def starttls(self):
+            self.started_tls = True
+
+        def login(self, user, password):
+            return None
+
+        def send_message(self, msg):
+            assert self.started_tls is True
+            sent_messages.append(
+                {
+                    "mode": "starttls",
+                    "to": msg["To"],
+                    "subject": msg["Subject"],
+                    "body": msg.get_body(preferencelist=("plain",)).get_content(),
+                }
+            )
+
+    monkeypatch.setattr(smtplib, "SMTP_SSL", _FakeSMTPSSL)
+    monkeypatch.setattr(smtplib, "SMTP", _FakeSMTPStartTLS)
+
+    bridge_url = "https://script.google.com/macros/s/test-email-bridge/exec"
+    monkeypatch.setenv("ADMIN_USERNAME", "rootadmin")
+    monkeypatch.setenv("ADMIN_PASSWORD", "SecretAdmin!2026")
+    monkeypatch.setenv("GOOGLE_APPS_SCRIPT_URL", bridge_url)
+    monkeypatch.setenv("GOOGLE_APPS_SCRIPT_SECRET", "bridge-secret-xyz")
+    monkeypatch.setenv("GOOGLE_SHEET_TAB_NAME", "Users")
+    monkeypatch.setenv("EMAIL_PROVIDER", "smtp")
+    monkeypatch.setenv("PORTAL_PUBLIC_URL", "https://portal.darkdata.co")
+    monkeypatch.setenv("SMTP_HOST", "smtp.gmail.com")
+    monkeypatch.setenv("SMTP_PORT", "465")
+    monkeypatch.setenv("SMTP_USE_SSL", "true")
+    monkeypatch.setenv("SMTP_USER", "noreply@darkdata.co")
+    monkeypatch.setenv("SMTP_PASSWORD", "app-secret-pw")
+    monkeypatch.setenv("SMTP_FROM_EMAIL", "noreply@darkdata.co")
+
+    sheet_rows: list[dict] = []
+
+    def _apps_script_handler(request):
+        payload = json.loads(request.body.decode("utf-8"))
+        action = payload["action"]
+        if action == "append":
+            next_idx = len(sheet_rows) + 2
+            sheet_rows.append({"row_index": next_idx, "data": dict(payload["data"])})
+            return (200, {}, json.dumps({"ok": True, "row_index": next_idx}))
+        if action == "update_row":
+            target_idx = int(payload["row_index"])
+            for row in sheet_rows:
+                if row["row_index"] == target_idx:
+                    row["data"].update(payload["data"])
+                    return (200, {}, json.dumps({"ok": True, "row_index": target_idx}))
+            return (200, {}, json.dumps({"ok": False, "error": "Row not found"}))
+        return (200, {}, json.dumps({"ok": True, "rows": sheet_rows}))
+
+    responses.add_callback(
+        responses.POST,
+        bridge_url,
+        callback=_apps_script_handler,
+        content_type="application/json",
+    )
+
+    app = WebApp(
+        runs_root=tmp_path / "runs",
+        auth_db_path=tmp_path / "data" / "portal.db",
+        require_auth=True,
+    )
+
+    # Admin login & verify email status exposed on overview/users
+    _, _, _, adm_hdrs = app.handle_post(
+        "/api/auth/login",
+        json.dumps({"user_id": "rootadmin", "password": "SecretAdmin!2026"}).encode("utf-8"),
+    )
+    admin_cookie = _extract_cookie_header(adm_hdrs)
+
+    st_ov, _, ov_body, _ = app.handle_get("/api/admin/overview", headers=admin_cookie)
+    assert st_ov == 200
+    assert json.loads(ov_body)["email"]["configured"] is True
+
+    # 4. Self-signup sends email FIRST in background & stamps Email Sent on Sheet append
+    st_su, _, _su_body, _ = app.handle_post(
+        "/api/auth/signup",
+        json.dumps({"email": "elena@nordicstyle.co.uk"}).encode("utf-8"),
+        client_ip="10.0.1.10",
+    )
+    assert st_su == 201
+    app.wait_for_background_tasks()
+
+    assert len(sent_messages) == 1
+    assert sent_messages[0]["to"] == "elena@nordicstyle.co.uk"
+    assert "https://portal.darkdata.co" in sent_messages[0]["body"]
+    assert len(sheet_rows) == 1
+    assert sheet_rows[0]["data"]["Email Sent"].startswith("Sent · ")
+    elena_db = app.auth_store.find_user_by_email("elena@nordicstyle.co.uk")
+    assert elena_db is not None and elena_db["welcome_email_sent_at"] is not None
+
+    # 5. Admin creates user with send_email=True -> immediately emailed & stamped
+    st_ac, _, ac_body, _ = app.handle_post(
+        "/api/admin/users",
+        json.dumps({"email": "marcus@footwear.io", "special_access": False, "send_email": True}).encode("utf-8"),
+        headers=admin_cookie,
+    )
+    assert st_ac == 201
+    ac_res = json.loads(ac_body)
+    assert ac_res["email_sent"] is True
+    assert ac_res["email_error"] is None
+    assert sent_messages[-1]["to"] == "marcus@footwear.io"
+    assert ac_res["generated_password"] in sent_messages[-1]["body"]
+    assert sheet_rows[1]["data"]["Email Sent"].startswith("Sent · ")
+
+    # 6. Admin creates user with send_email=False, then triggers /send-email with explicit password (no PW reset!)
+    st_ac2, _, ac2_body, _ = app.handle_post(
+        "/api/admin/users",
+        json.dumps({"email": "nina@footwear.io", "special_access": True, "send_email": False}).encode("utf-8"),
+        headers=admin_cookie,
+    )
+    assert st_ac2 == 201
+    ac2_res = json.loads(ac2_body)
+    assert ac2_res["email_sent"] is False
+    nina_uid = ac2_res["user"]["user_id"]
+    nina_pw = ac2_res["generated_password"]
+
+    st_se1, _, se1_body, _ = app.handle_post(
+        f"/api/admin/users/{nina_uid}/send-email",
+        json.dumps({"password": nina_pw}).encode("utf-8"),
+        headers=admin_cookie,
+    )
+    assert st_se1 == 200
+    se1_res = json.loads(se1_body)
+    assert se1_res["email_sent"] is True
+    assert se1_res["password_was_reset"] is False
+    assert nina_pw in sent_messages[-1]["body"]
+    assert sheet_rows[2]["data"]["Email Sent"].startswith("Sent · ")
+
+    # 7. Calling /send-email without password generates a fresh password and emails it
+    st_se2, _, se2_body, _ = app.handle_post(
+        f"/api/admin/users/{nina_uid}/send-email",
+        b"{}",
+        headers=admin_cookie,
+    )
+    assert st_se2 == 200
+    se2_res = json.loads(se2_body)
+    assert se2_res["email_sent"] is True
+    assert se2_res["password_was_reset"] is True
+    assert se2_res["generated_password"] != nina_pw
+    assert se2_res["generated_password"] in sent_messages[-1]["body"]
+
+    # 8. Test email endpoint works over STARTTLS (port 587) too
+    monkeypatch.setenv("SMTP_PORT", "587")
+    monkeypatch.setenv("SMTP_USE_SSL", "false")
+    app_starttls = WebApp(
+        runs_root=tmp_path / "runs",
+        auth_db_path=tmp_path / "data" / "portal.db",
+        require_auth=True,
+    )
+    st_te, _, te_body, _ = app_starttls.handle_post(
+        "/api/admin/email/test",
+        json.dumps({"to_email": "ops@mobius.com"}).encode("utf-8"),
+        headers=admin_cookie,
+    )
+    assert st_te == 200
+    assert json.loads(te_body)["ok"] is True
+    assert sent_messages[-1]["mode"] == "starttls"
+    assert sent_messages[-1]["to"] == "ops@mobius.com"
+
+
+def test_admin_can_stop_ongoing_and_stale_runs_without_delivery_queue_pollution(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import threading
+    import darkdata_scraper.web.job_manager as jm_mod
+
+    monkeypatch.setenv("ADMIN_USERNAME", "rootadmin")
+    monkeypatch.setenv("ADMIN_PASSWORD", "SecretAdmin!2026")
+    monkeypatch.setenv("GOOGLE_APPS_SCRIPT_URL", "")
+    monkeypatch.setenv("EMAIL_PROVIDER", "disabled")
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+
+    app = WebApp(
+        runs_root=tmp_path / "runs",
+        fixtures_dir=Path(__file__).parent / "fixtures",
+        auth_db_path=tmp_path / "data" / "portal.db",
+        require_auth=True,
+    )
+
+    _, _, _, adm_hdrs = app.handle_post(
+        "/api/auth/login",
+        json.dumps({"user_id": "rootadmin", "password": "SecretAdmin!2026"}).encode("utf-8"),
+    )
+    admin_cookie = _extract_cookie_header(adm_hdrs)
+
+    # Create Standard (1-run) user
+    st_u, _, u_body, _ = app.handle_post(
+        "/api/admin/users",
+        json.dumps({"email": "sam@retailco.com", "special_access": False}).encode("utf-8"),
+        headers=admin_cookie,
+    )
+    assert st_u == 201
+    sam = json.loads(u_body)
+    _, _, _, sam_hdrs = app.handle_post(
+        "/api/auth/login",
+        json.dumps({"user_id": sam["user"]["user_id"], "password": sam["generated_password"]}).encode("utf-8"),
+    )
+    sam_cookie = _extract_cookie_header(sam_hdrs)
+
+    # Gate worker mid-discovery so we can deterministically cancel an active running job
+    entered_discover = threading.Event()
+    release_discover = threading.Event()
+
+    def _blocking_discover(*args, **kwargs):
+        on_event = kwargs.get("on_event")
+        entered_discover.set()
+        release_discover.wait(timeout=5.0)
+        if on_event:
+            on_event("checking cancellation gate")
+        raise AssertionError("Worker should have aborted via JobCancelledError before continuing")
+
+    monkeypatch.setattr(jm_mod, "discover_pdp_links", _blocking_discover)
+
+    st_start, _, start_body, _ = app.handle_post(
+        "/api/analyze-url",
+        json.dumps({"url": "https://example.com/boots", "mode": "mock"}).encode("utf-8"),
+        headers=sam_cookie,
+    )
+    assert st_start == 202
+    started = json.loads(start_body)
+    run_id = started["run_id"]
+    job_id = started["job_id"]
+
+    assert entered_discover.wait(timeout=3.0)
+
+    # Non-admin user cannot stop runs
+    st_forbid, _, _, _ = app.handle_post(
+        f"/api/admin/runs/{run_id}/stop",
+        b"{}",
+        headers=sam_cookie,
+    )
+    assert st_forbid == 403
+
+    # Admin stops the active run
+    st_stop, _, stop_body, _ = app.handle_post(
+        f"/api/admin/runs/{run_id}/stop",
+        b"{}",
+        headers=admin_cookie,
+    )
+    assert st_stop == 200
+    stop_res = json.loads(stop_body)
+    assert stop_res["ok"] is True
+    assert stop_res["status"] == "cancelled"
+    assert stop_res["was_active"] is True
+
+    # Release worker so it hits _check_cancelled -> JobCancelledError
+    release_discover.set()
+    deadline = time.time() + 3.0
+    job_snap = app.job_manager.get_job(job_id)
+    while job_snap is not None and time.time() < deadline:
+        if job_snap.status == "cancelled":
+            break
+        time.sleep(0.05)
+        job_snap = app.job_manager.get_job(job_id)
+
+    assert job_snap is not None
+    assert job_snap.status == "cancelled"
+    assert job_snap.team_followup is False
+
+    # Delivery queue must NOT contain admin-stopped runs, and Standard user's 1-run quota is restored
+    assert app.auth_store.list_delivery_queue(tmp_path / "runs") == []
+    rec = app.auth_store.get_run_record(run_id)
+    assert rec is not None and rec["status"] == "cancelled"
+    refreshed_sam = app.auth_store.get_user(sam["user"]["user_id"])
+    assert refreshed_sam is not None
+    assert refreshed_sam["runs_used"] == 0
+    assert refreshed_sam["can_run"] is True
+
+    # Stale DB run (e.g., orphaned from before a server restart) can also be marked stopped
+    ok_res, _ = app.auth_store.reserve_run_slot(
+        owner_user_id=sam["user"]["user_id"],
+        run_id="stale-orphan-run",
+        job_id="stalejob",
+        input_url="https://example.com/coats",
+        domain="example.com",
+        retailer_name="Example",
+    )
+    assert ok_res is True
+    app.auth_store.update_run_record("stale-orphan-run", status="running")
+
+    st_stale, _, stale_body, _ = app.handle_post(
+        "/api/admin/runs/stale-orphan-run/stop",
+        b"{}",
+        headers=admin_cookie,
+    )
+    assert st_stale == 200
+    stale_res = json.loads(stale_body)
+    assert stale_res["status"] == "cancelled"
+    assert stale_res["was_active"] is False
+    assert app.auth_store.get_run_record("stale-orphan-run")["status"] == "cancelled"
+
+    # Unknown run_id returns 404
+    st_missing, _, _, _ = app.handle_post(
+        "/api/admin/runs/nonexistent-run-id/stop",
+        b"{}",
+        headers=admin_cookie,
+    )
+    assert st_missing == 404

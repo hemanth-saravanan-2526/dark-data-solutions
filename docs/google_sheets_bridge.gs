@@ -148,6 +148,24 @@ function doPost(e) {
       return _jsonResponse({ ok: true, row_index: rowIndex });
     }
 
+    if (action === 'send_email') {
+      var toEmail = String(payload.to || '').trim();
+      var subject = String(payload.subject || 'Your Dark Data Solution login details');
+      var body = String(payload.body || '');
+      if (!toEmail) {
+        return _jsonResponse({ ok: false, error: 'Recipient email (to) is required' });
+      }
+      var mailOpts = {};
+      if (payload.html_body) mailOpts.htmlBody = String(payload.html_body);
+      if (payload.from_name) mailOpts.name = String(payload.from_name);
+      if (payload.reply_to) mailOpts.replyTo = String(payload.reply_to);
+      MailApp.sendEmail(toEmail, subject, body, mailOpts);
+      return _jsonResponse({
+        ok: true,
+        remaining_quota: MailApp.getRemainingDailyQuota(),
+      });
+    }
+
     return _jsonResponse({ ok: false, error: 'Unsupported action: ' + action });
   } catch (err) {
     return _jsonResponse({ ok: false, error: String(err && err.message ? err.message : err) });

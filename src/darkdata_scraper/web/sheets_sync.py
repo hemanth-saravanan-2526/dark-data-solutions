@@ -88,6 +88,28 @@ class AppsScriptSheetsClient:
     def update_row(self, row_index: int, row_data: dict[str, Any]) -> None:
         self._post({"action": "update_row", "row_index": row_index, "data": row_data})
 
+    def send_email(
+        self,
+        *,
+        to_email: str,
+        subject: str,
+        text_body: str,
+        html_body: str = "",
+        from_name: str = "",
+        reply_to: str = "",
+    ) -> dict[str, Any]:
+        return self._post(
+            {
+                "action": "send_email",
+                "to": to_email,
+                "subject": subject,
+                "body": text_body,
+                "html_body": html_body,
+                "from_name": from_name,
+                "reply_to": reply_to,
+            }
+        )
+
 
 def _pick_field(row_data: dict[str, Any], *aliases: str) -> str:
     lowered = {str(k).strip().lower(): str(v or "").strip() for k, v in row_data.items()}
@@ -137,6 +159,7 @@ class GoogleSheetsSyncService:
         self,
         user_dict: dict[str, Any],
         plain_password: str | None = None,
+        email_sent_label: str | None = None,
     ) -> tuple[bool, str | None]:
         """Push a newly created or updated user row immediately to Google Sheets."""
         if not self.config.configured:
@@ -159,7 +182,7 @@ class GoogleSheetsSyncService:
                         "Password": plain_password or "",
                         "Provisioning Status": "Ready",
                         "Source": source_label,
-                        "Email Sent": "",
+                        "Email Sent": email_sent_label or "",
                     }
                     new_row_idx = self.client.append_row(row_payload)
                     self.auth_store.mark_sheet_synced(user_dict["user_id"], new_row_idx)
@@ -171,8 +194,25 @@ class GoogleSheetsSyncService:
                     }
                     if plain_password:
                         updates["Password"] = plain_password
+                    if email_sent_label is not None:
+                        updates["Email Sent"] = email_sent_label
                     self.client.update_row(int(row_idx), updates)
                     self.auth_store.mark_sheet_synced(user_dict["user_id"], int(row_idx))
+            return True, None
+        except Exception as exc:
+            return False, str(exc)
+
+    def update_email_sent_status(
+        self,
+        row_index: int | None,
+        status_label: str,
+    ) -> tuple[bool, str | None]:
+        """Stamp the 'Email Sent' column for an already-synced sheet row."""
+        if not self.config.configured or row_index is None:
+            return False, None
+        try:
+            with self._sync_lock:
+                self.client.update_row(int(row_index), {"Email Sent": status_label})
             return True, None
         except Exception as exc:
             return False, str(exc)

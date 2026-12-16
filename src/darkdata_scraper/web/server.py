@@ -7,12 +7,13 @@ import os
 import re
 import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import unquote, urlparse
 
 from darkdata_scraper.config import (
@@ -24,6 +25,7 @@ from darkdata_scraper.config import (
 )
 from darkdata_scraper.orchestrator.client import OrchestratorClient
 from darkdata_scraper.web.auth_store import AuthStore
+from darkdata_scraper.web.email_service import EmailService
 from darkdata_scraper.web.job_manager import RULES_DIR, JobManager, QuotaExceededError
 from darkdata_scraper.web.sheets_sync import GoogleSheetsSyncService
 
@@ -291,6 +293,28 @@ def _extract_client_ip(headers: dict[str, str] | None, fallback_ip: str = "local
     return (fallback_ip or "local").strip() or "local"
 
 
+def _format_email_sent_stamp() -> str:
+    return datetime.now(timezone.utc).strftime("Sent · %d %b %Y %H:%M UTC")
+
+
+def _resolve_portal_url(headers: dict[str, str] | None, configured_url: str = "") -> str:
+    if configured_url and configured_url.strip():
+        return configured_url.strip().rstrip("/")
+    if not headers:
+        return ""
+    lowered = {k.lower(): v for k, v in headers.items() if v}
+    origin = (lowered.get("origin") or "").strip().rstrip("/")
+    if origin.startswith(("http://", "https://")):
+        return origin
+    host = (lowered.get("x-forwarded-host") or lowered.get("host") or "").strip()
+    if not host:
+        return ""
+    proto = (lowered.get("x-forwarded-proto") or "").strip().lower()
+    if proto not in {"http", "https"}:
+        proto = "http" if host.startswith(("127.0.0.1", "localhost")) else "https"
+    return f"{proto}://{host}".rstrip("/")
+
+
 def _extract_session_token(headers: dict[str, str] | None) -> str | None:
     if not headers:
         return None
@@ -339,6 +363,7 @@ class WebApp:
             resolved_db = self.runs_root.parent / "data" / "portal.db"
         self.auth_store = AuthStore(db_path=resolved_db)
         self.sheets_sync = GoogleSheetsSyncService(self.auth_store)
+        self.email_service = EmailService(sheets_client=self.sheets_sync.client)
         if start_sheets_worker:
             self.sheets_sync.start_background_worker()
         self.job_manager = JobManager(
@@ -348,6 +373,51 @@ class WebApp:
         )
         self._signup_lock = threading.Lock()
         self._signup_attempts: dict[str, list[float]] = {}
+        self._bg_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="portal-bg")
+        self._bg_futures_lock = threading.Lock()
+        self._bg_futures: set[Future[Any]] = set()
+
+    def _submit_background(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Future[Any]:
+        fut = self._bg_executor.submit(fn, *args, **kwargs)
+        with self._bg_futures_lock:
+            self._bg_futures.add(fut)
+        fut.add_done_callback(lambda done: self._discard_future(done))
+        return fut
+
+    def _discard_future(self, fut: Future[Any]) -> None:
+        with self._bg_futures_lock:
+            self._bg_futures.discard(fut)
+
+    def wait_for_background_tasks(self, timeout: float = 10.0) -> None:
+        """Block until queued async portal tasks (signup email/sheet sync) finish."""
+        with self._bg_futures_lock:
+            pending = list(self._bg_futures)
+        if pending:
+            wait(pending, timeout=timeout)
+
+    def _send_credentials_email_and_record(
+        self,
+        *,
+        user_id: str,
+        to_email: str,
+        plain_password: str,
+        portal_url: str,
+        full_name: str = "",
+    ) -> tuple[bool, str | None, str | None]:
+        if not to_email:
+            return False, "User does not have an email address on file.", None
+        if not self.email_service.configured:
+            return False, "Automated email is not configured (.env SMTP settings missing).", None
+        sent, email_err = self.email_service.send_login_credentials(
+            to_email=to_email,
+            user_id=user_id,
+            password=plain_password,
+            portal_url=portal_url,
+            full_name=full_name,
+        )
+        self.auth_store.record_email_delivery(user_id, sent=sent, error=email_err)
+        sheet_label = _format_email_sent_stamp() if sent else "Failed"
+        return sent, email_err, sheet_label
 
     def _check_signup_rate_limit(self, client_ip: str) -> bool:
         now = time.monotonic()
@@ -484,6 +554,7 @@ class WebApp:
                 return err
             overview = self.auth_store.get_admin_overview(self.runs_root)
             overview["sheets"] = self.sheets_sync.get_status()
+            overview["email"] = self.email_service.get_status()
             return _json_response(HTTPStatus.OK, overview)
 
         if path == "/api/admin/users":
@@ -495,6 +566,7 @@ class WebApp:
                 {
                     "users": self.auth_store.list_users(),
                     "sheets": self.sheets_sync.get_status(),
+                    "email": self.email_service.get_status(),
                 },
             )
 
@@ -796,7 +868,25 @@ class WebApp:
             except ValueError as exc:
                 return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
 
-            self.sheets_sync.push_user_to_sheet(user_dict, plain_password=plain_pw)
+            portal_url = _resolve_portal_url(headers, self.email_service.config.portal_public_url)
+
+            def _complete_signup_delivery() -> None:
+                email_label: str | None = None
+                if self.email_service.configured:
+                    _, _, email_label = self._send_credentials_email_and_record(
+                        user_id=user_dict["user_id"],
+                        to_email=submitted_email,
+                        plain_password=plain_pw,
+                        portal_url=portal_url,
+                        full_name=user_dict.get("full_name") or "",
+                    )
+                self.sheets_sync.push_user_to_sheet(
+                    user_dict,
+                    plain_password=plain_pw,
+                    email_sent_label=email_label,
+                )
+
+            self._submit_background(_complete_signup_delivery)
             return _json_response(
                 HTTPStatus.CREATED,
                 {
@@ -837,7 +927,26 @@ class WebApp:
                 )
             except ValueError as exc:
                 return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-            synced, sync_err = self.sheets_sync.push_user_to_sheet(user_dict, plain_password=plain_pw)
+
+            want_email = bool(body.get("send_email", False))
+            email_sent = False
+            email_err: str | None = None
+            email_label: str | None = None
+            if want_email:
+                portal_url = _resolve_portal_url(headers, self.email_service.config.portal_public_url)
+                email_sent, email_err, email_label = self._send_credentials_email_and_record(
+                    user_id=user_dict["user_id"],
+                    to_email=admin_email,
+                    plain_password=plain_pw,
+                    portal_url=portal_url,
+                    full_name=user_dict.get("full_name") or "",
+                )
+
+            synced, sync_err = self.sheets_sync.push_user_to_sheet(
+                user_dict,
+                plain_password=plain_pw,
+                email_sent_label=email_label,
+            )
             refreshed = self.auth_store.get_user(user_dict["user_id"]) or user_dict
             return _json_response(
                 HTTPStatus.CREATED,
@@ -847,6 +956,8 @@ class WebApp:
                     "generated_password": plain_pw,
                     "sheet_synced": synced,
                     "sheet_error": sync_err,
+                    "email_sent": email_sent,
+                    "email_error": email_err,
                 },
             )
 
@@ -890,7 +1001,24 @@ class WebApp:
                     return _json_response(HTTPStatus.NOT_FOUND, {"error": str(exc)})
                 except ValueError as exc:
                     return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                synced, sync_err = self.sheets_sync.push_user_to_sheet(updated, plain_password=plain_pw)
+                want_email = bool(body.get("send_email", False))
+                email_sent = False
+                email_err: str | None = None
+                email_label: str | None = None
+                if want_email:
+                    portal_url = _resolve_portal_url(headers, self.email_service.config.portal_public_url)
+                    email_sent, email_err, email_label = self._send_credentials_email_and_record(
+                        user_id=updated["user_id"],
+                        to_email=updated.get("email") or "",
+                        plain_password=plain_pw,
+                        portal_url=portal_url,
+                        full_name=updated.get("full_name") or "",
+                    )
+                synced, sync_err = self.sheets_sync.push_user_to_sheet(
+                    updated,
+                    plain_password=plain_pw,
+                    email_sent_label=email_label,
+                )
                 refreshed = self.auth_store.get_user(target_uid) or updated
                 return _json_response(
                     HTTPStatus.OK,
@@ -900,8 +1028,102 @@ class WebApp:
                         "generated_password": plain_pw,
                         "sheet_synced": synced,
                         "sheet_error": sync_err,
+                        "email_sent": email_sent,
+                        "email_error": email_err,
                     },
                 )
+            if action == "send-email":
+                existing = self.auth_store.get_user(target_uid)
+                if existing is None:
+                    return _json_response(HTTPStatus.NOT_FOUND, {"error": f"User not found: {target_uid}"})
+                if not (existing.get("email") or "").strip():
+                    return _json_response(HTTPStatus.BAD_REQUEST, {"error": "This user has no email address on file."})
+
+                explicit_pw = str(body.get("password") or "").strip()
+                portal_url = _resolve_portal_url(headers, self.email_service.config.portal_public_url)
+                if explicit_pw:
+                    password_was_reset = False
+                    pw_to_send = explicit_pw
+                    fresh_pw: str | None = None
+                    email_sent, email_err, email_label = self._send_credentials_email_and_record(
+                        user_id=existing["user_id"],
+                        to_email=existing["email"],
+                        plain_password=pw_to_send,
+                        portal_url=portal_url,
+                        full_name=existing.get("full_name") or "",
+                    )
+                    if email_label is not None:
+                        synced, sync_err = self.sheets_sync.update_email_sent_status(
+                            existing.get("sheet_row_index"),
+                            email_label,
+                        )
+                    else:
+                        synced, sync_err = False, None
+                else:
+                    password_was_reset = True
+                    updated_u, fresh_pw = self.auth_store.reset_password(target_uid)
+                    pw_to_send = fresh_pw
+                    email_sent, email_err, email_label = self._send_credentials_email_and_record(
+                        user_id=updated_u["user_id"],
+                        to_email=updated_u["email"],
+                        plain_password=pw_to_send,
+                        portal_url=portal_url,
+                        full_name=updated_u.get("full_name") or "",
+                    )
+                    synced, sync_err = self.sheets_sync.push_user_to_sheet(
+                        updated_u,
+                        plain_password=pw_to_send,
+                        email_sent_label=email_label,
+                    )
+
+                refreshed = self.auth_store.get_user(target_uid) or existing
+                return _json_response(
+                    HTTPStatus.OK,
+                    {
+                        "ok": email_sent,
+                        "user": refreshed,
+                        "generated_password": fresh_pw,
+                        "password_was_reset": password_was_reset,
+                        "email_sent": email_sent,
+                        "email_error": email_err,
+                        "sheet_synced": synced,
+                        "sheet_error": sync_err,
+                    },
+                )
+
+        if path == "/api/admin/email/test":
+            _, err = self._require_user(headers, admin_only=True)
+            if err is not None:
+                return err
+            to_email = str(body.get("to_email") or "").strip()
+            if not _EMAIL_RE.match(to_email):
+                return _json_response(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": "Please enter a valid recipient email address."},
+                )
+            portal_url = _resolve_portal_url(headers, self.email_service.config.portal_public_url)
+            sent, send_err = self.email_service.send_test_email(
+                to_email=to_email,
+                portal_url=portal_url,
+            )
+            status_code = HTTPStatus.OK if sent else HTTPStatus.BAD_REQUEST
+            return _json_response(
+                status_code,
+                {"ok": sent, "to_email": to_email, "error": send_err},
+            )
+
+        if len(parts) == 5 and parts[0] == "api" and parts[1] == "admin" and parts[2] == "runs" and parts[4] == "stop":
+            _, err = self._require_user(headers, admin_only=True)
+            if err is not None:
+                return err
+            run_id = parts[3]
+            if not _RUN_ID_RE.match(run_id):
+                return _json_response(HTTPStatus.BAD_REQUEST, {"error": "Invalid run_id"})
+            try:
+                stop_res = self.job_manager.cancel_run(run_id)
+            except KeyError as exc:
+                return _json_response(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            return _json_response(HTTPStatus.OK, stop_res)
 
         if len(parts) == 5 and parts[0] == "api" and parts[1] == "admin" and parts[2] == "delivery-queue" and parts[4] == "status":
             _, err = self._require_user(headers, admin_only=True)

@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   Loader2,
   Search,
+  StopCircle,
   Tag,
   TextSearch,
 } from 'lucide-react';
@@ -43,8 +44,46 @@ export const AgenticProgressView: React.FC<AgenticProgressViewProps> = ({
     ? `${displayName} · ${preview.category_name}`
     : displayName;
   const isTeamFollowUp = job.status === 'failed' || Boolean(job.team_followup);
+  const isCancelled = job.status === 'cancelled';
   const { steps, activeStepNumber } = buildProgressSteps(job);
   const startTime = formatStartTime(job.created_at);
+
+  if (isCancelled) {
+    return (
+      <div className="min-h-[calc(100vh-140px)] bg-[#f8f8f8] py-12">
+        <div className="mx-auto max-w-[720px] px-4 sm:px-6 lg:px-8">
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.3 }}
+            className="rounded-[24px] border border-[#e5e5e5] bg-white p-8 shadow-[0_4px_12px_rgba(0,0,0,0.04)] sm:p-10"
+          >
+            <span className="inline-flex items-center gap-1.5 rounded-[3px] bg-red-50 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-red-700">
+              <StopCircle className="h-3.5 w-3.5 text-red-600" />
+              Run Stopped
+            </span>
+
+            <h1 className="mt-4 font-editorial text-[26px] font-semibold leading-snug text-black sm:text-[30px]">
+              Analysis was stopped
+            </h1>
+            <p className="mt-2 text-[14.5px] leading-relaxed text-[#4a5b6d]">
+              This catalog analysis for <span className="font-semibold text-black">{headingTitle}</span> was stopped by an administrator.
+            </p>
+
+            <div className="mt-7">
+              <button
+                type="button"
+                onClick={onCancelToHome}
+                className="rounded-[5px] bg-[#ff7a00] px-5 py-2.5 text-[13.5px] font-bold text-white transition-colors hover:bg-[#e56d00]"
+              >
+                Back to Home
+              </button>
+            </div>
+          </motion.div>
+        </div>
+      </div>
+    );
+  }
 
   if (isTeamFollowUp) {
     return (

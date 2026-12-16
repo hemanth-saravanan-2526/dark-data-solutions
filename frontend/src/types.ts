@@ -275,7 +275,7 @@ export interface ScrapeJobState {
   run_id: string;
   kind: 'scrape' | 'analyze' | 'full';
   url: string;
-  status: 'queued' | 'running' | 'completed' | 'failed';
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
   current_stage: string;
   active_agent: string;
   overall_progress_pct: number;
@@ -324,8 +324,16 @@ export interface AuthUser {
   source: string;
   sheet_row_index: number | null;
   sheet_sync_pending: boolean;
+  welcome_email_sent_at?: string | null;
+  welcome_email_error?: string | null;
   created_at: string;
   last_login_at: string | null;
+}
+
+export interface EmailServiceStatus {
+  configured: boolean;
+  provider: string;
+  from_email: string;
 }
 
 export interface AuthMeResponse {
@@ -377,6 +385,7 @@ export interface AdminOverview {
   pending_delivery_count: number;
   total_delivery_count: number;
   sheets: SheetsSyncStatus;
+  email?: EmailServiceStatus;
 }
 
 export interface AdminRunRecord {
@@ -417,6 +426,7 @@ export interface DeliveryQueueItem {
 export interface CreateUserPayload {
   email: string;
   special_access: boolean;
+  send_email?: boolean;
   user_id?: string;
   company_website?: string;
   full_name?: string;
@@ -427,6 +437,19 @@ export interface CreateUserResponse {
   ok: boolean;
   user: AuthUser;
   generated_password: string;
+  sheet_synced: boolean;
+  sheet_error: string | null;
+  email_sent?: boolean;
+  email_error?: string | null;
+}
+
+export interface SendUserEmailResponse {
+  ok: boolean;
+  user: AuthUser;
+  generated_password?: string | null;
+  password_was_reset: boolean;
+  email_sent: boolean;
+  email_error: string | null;
   sheet_synced: boolean;
   sheet_error: string | null;
 }

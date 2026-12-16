@@ -10,7 +10,9 @@ import type {
   DashboardSummaryCard,
   DeliveryQueueItem,
   DeliveryStatus,
+  EmailServiceStatus,
   ScrapeJobState,
+  SendUserEmailResponse,
   SheetsSyncResult,
   SheetsSyncStatus,
   SignupPayload,
@@ -143,9 +145,12 @@ export async function fetchAdminOverview(): Promise<AdminOverview> {
 export async function fetchAdminUsers(): Promise<{
   users: AuthUser[];
   sheets: SheetsSyncStatus;
+  email?: EmailServiceStatus;
 }> {
   const res = await fetch('./api/admin/users', { credentials: 'same-origin' });
-  return handleJson<{ users: AuthUser[]; sheets: SheetsSyncStatus }>(res);
+  return handleJson<{ users: AuthUser[]; sheets: SheetsSyncStatus; email?: EmailServiceStatus }>(
+    res
+  );
 }
 
 export async function createAdminUser(
@@ -188,21 +193,64 @@ export async function grantAdminUserRun(
 
 export async function resetAdminUserPassword(
   userId: string,
-  password?: string
+  password?: string,
+  send_email = false
 ): Promise<CreateUserResponse> {
   const res = await fetch(`./api/admin/users/${encodeURIComponent(userId)}/reset-password`, {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(password ? { password } : {}),
+    body: JSON.stringify(password ? { password, send_email } : { send_email }),
   });
   return handleJson<CreateUserResponse>(res);
+}
+
+export async function sendAdminUserEmail(
+  userId: string,
+  password?: string
+): Promise<SendUserEmailResponse> {
+  const res = await fetch(`./api/admin/users/${encodeURIComponent(userId)}/send-email`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(password ? { password } : {}),
+  });
+  return handleJson<SendUserEmailResponse>(res);
+}
+
+export async function sendAdminTestEmail(to_email: string): Promise<{
+  ok: boolean;
+  to_email?: string;
+  error?: string | null;
+}> {
+  const res = await fetch('./api/admin/email/test', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ to_email }),
+  });
+  return handleJson<{ ok: boolean; to_email?: string; error?: string | null }>(res);
 }
 
 export async function fetchAdminRuns(): Promise<AdminRunRecord[]> {
   const res = await fetch('./api/admin/runs', { credentials: 'same-origin' });
   const data = await handleJson<{ runs: AdminRunRecord[] }>(res);
   return data.runs || [];
+}
+
+export async function stopAdminRun(runId: string): Promise<{
+  ok: boolean;
+  run_id: string;
+  status: string;
+  was_active: boolean;
+}> {
+  const res = await fetch(`./api/admin/runs/${encodeURIComponent(runId)}/stop`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  return handleJson<{ ok: boolean; run_id: string; status: string; was_active: boolean }>(res);
 }
 
 export async function fetchDeliveryQueue(): Promise<DeliveryQueueItem[]> {

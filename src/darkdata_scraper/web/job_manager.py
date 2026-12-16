@@ -71,6 +71,10 @@ class QuotaExceededError(ValueError):
     """Raised when a standard user exceeds their configured analysis limit."""
 
 
+class JobCancelledError(RuntimeError):
+    """Raised when a running job is cooperatively stopped by an admin."""
+
+
 class ScrapeJobState(BaseModel):
     job_id: str
     run_id: str
@@ -83,7 +87,7 @@ class ScrapeJobState(BaseModel):
     limit: int | None = None
     expected_text: str | None = None
     core_product_types: list[str] = Field(default_factory=list)
-    status: Literal["queued", "running", "completed", "failed"] = "queued"
+    status: Literal["queued", "running", "completed", "failed", "cancelled"] = "queued"
     current_stage: str = "discover"
     active_agent: str = "scout"
     overall_progress_pct: int = 0
@@ -182,11 +186,77 @@ class JobManager:
         self._lock = threading.Lock()
         self._io_lock = threading.Lock()
         self._jobs: dict[str, ScrapeJobState] = {}
+        self._cancel_events: dict[str, threading.Event] = {}
+        self._run_to_job: dict[str, str] = {}
 
     def get_job(self, job_id: str) -> ScrapeJobState | None:
         with self._lock:
             job = self._jobs.get(job_id)
             return job.model_copy(deep=True) if job else None
+
+    def _register_job_locked(self, job: ScrapeJobState) -> ScrapeJobState:
+        self._jobs[job.job_id] = job
+        self._cancel_events[job.job_id] = threading.Event()
+        self._run_to_job[job.run_id] = job.job_id
+        return job.model_copy(deep=True)
+
+    def _is_cancelled(self, job_id: str) -> bool:
+        ev = self._cancel_events.get(job_id)
+        return ev is not None and ev.is_set()
+
+    def _check_cancelled(self, job_id: str) -> None:
+        if self._is_cancelled(job_id):
+            raise JobCancelledError("Run stopped by admin.")
+
+    def cancel_run(self, run_id: str) -> dict[str, Any]:
+        """Cooperatively stop an active or orphaned run without restarting the server."""
+        with self._lock:
+            job_id = self._run_to_job.get(run_id)
+            job = self._jobs.get(job_id) if job_id else None
+            if job is not None and job.status in {"queued", "running"}:
+                ev = self._cancel_events.get(job.job_id)
+                if ev is not None:
+                    ev.set()
+                cur_stage = job.current_stage
+                active_agent = job.active_agent
+                is_active = True
+                existing_status = job.status
+            elif job is not None:
+                is_active = False
+                existing_status = job.status
+                cur_stage = job.current_stage
+                active_agent = job.active_agent
+            else:
+                is_active = False
+                existing_status = ""
+                cur_stage = ""
+                active_agent = ""
+
+        if job_id is not None and is_active:
+            self._append_log(job_id, cur_stage or "discover", "Run stopped by admin.", level="warn")
+            if cur_stage in {"discover", "fetch", "extract", "analyze"}:
+                self._set_stage(job_id, cur_stage, "failed", {"cancelled": True})
+            if active_agent:
+                self._update_agent(job_id, active_agent, status="failed", detail_text="Stopped by admin")
+            self._update_job(job_id, status="cancelled", team_followup=False, error=None)
+            if self.auth_store is not None:
+                self.auth_store.update_run_record(run_id, status="cancelled")
+            return {"ok": True, "run_id": run_id, "status": "cancelled", "was_active": True}
+
+        if job_id is not None and existing_status:
+            if existing_status == "cancelled" and self.auth_store is not None:
+                self.auth_store.update_run_record(run_id, status="cancelled")
+            return {"ok": True, "run_id": run_id, "status": existing_status, "was_active": False}
+
+        if self.auth_store is not None:
+            rec = self.auth_store.get_run_record(run_id)
+            if rec is not None:
+                if rec.get("status") in {"queued", "running"}:
+                    self.auth_store.update_run_record(run_id, status="cancelled")
+                    return {"ok": True, "run_id": run_id, "status": "cancelled", "was_active": False}
+                return {"ok": True, "run_id": run_id, "status": str(rec.get("status") or ""), "was_active": False}
+
+        raise KeyError(f"Run not found: {run_id}")
 
     def _write_backend_only_log(
         self,
@@ -353,8 +423,7 @@ class JobManager:
             core_product_types=[t.strip() for t in (core_product_types or []) if t and t.strip()],
         )
         with self._lock:
-            self._jobs[job_id] = job
-            snapshot = job.model_copy(deep=True)
+            snapshot = self._register_job_locked(job)
 
         worker = threading.Thread(
             target=self._run_worker,
@@ -395,6 +464,11 @@ class JobManager:
                 fetch_client = OrchestratorClient(orch_cfg)
 
             # Stage 1: Full sorted list -> dedup by ID -> 25 eligible stratified PDPs
+            def _on_scrape_discover(msg: str) -> None:
+                self._check_cancelled(job_id)
+                self._append_log(job_id, "discover", msg)
+
+            self._check_cancelled(job_id)
             discovery_res = discover_pdp_links(
                 job.url,
                 run_ctx,
@@ -403,7 +477,7 @@ class JobManager:
                 expected_text=job.expected_text,
                 core_product_types=job.core_product_types or None,
                 pdp_verifier_client=fetch_client,
-                on_event=lambda msg: self._append_log(job_id, "discover", msg),
+                on_event=_on_scrape_discover,
             )
             if discovery_res.sampled_count == 0:
                 raise RuntimeError(
@@ -439,6 +513,7 @@ class JobManager:
             )
 
             def _on_fetch_progress(done: int, total: int, rec: FetchManifestRecord) -> None:
+                self._check_cancelled(job_id)
                 self._update_job(job_id, fetch_done=done, fetch_total=total)
                 status_lbl = "OK" if rec.ok else f"FAIL ({rec.agent_result})"
                 self._append_log(
@@ -471,6 +546,7 @@ class JobManager:
             self._set_stage(job_id, "fetch", "done", fetch_summary.model_dump())
 
             # Stage 3: Offline Content Extraction (+ Layer 2 LLM Rule Synthesis if needed)
+            self._check_cancelled(job_id)
             self._update_job(job_id, current_stage="extract")
             self._set_stage(job_id, "extract", "running")
             llm_cfg = LLMConfig()
@@ -506,6 +582,15 @@ class JobManager:
             self._update_job(job_id, status="completed", current_stage="done")
             final_status = "completed"
 
+        except JobCancelledError:
+            final_status = "cancelled"
+            cur = (self.get_job(job_id) or job).current_stage
+            if cur in {"discover", "fetch", "extract"}:
+                self._set_stage(job_id, cur, "failed", {"cancelled": True})
+            self._append_log(job_id, cur, "Run stopped by admin.", level="warn")
+            self._update_job(job_id, status="cancelled", team_followup=False, error=None)
+            if self.auth_store is not None:
+                self.auth_store.update_run_record(run_ctx.run_id, status="cancelled")
         except Exception as exc:
             err_msg = str(exc)
             cur = (self.get_job(job_id) or job).current_stage
@@ -593,8 +678,7 @@ class JobManager:
             },
         )
         with self._lock:
-            self._jobs[job_id] = job
-            snapshot = job.model_copy(deep=True)
+            snapshot = self._register_job_locked(job)
 
         worker = threading.Thread(
             target=self._run_phase2_worker,
@@ -628,6 +712,11 @@ class JobManager:
                 if competitor_enabled
                 else None
             )
+            def _on_p2_log(msg: str) -> None:
+                self._check_cancelled(job_id)
+                self._append_log(job_id, "phase2", msg)
+
+            self._check_cancelled(job_id)
             dataset = run_phase2_analysis(
                 run_ctx,
                 search_mode=search_mode,
@@ -636,7 +725,7 @@ class JobManager:
                 competitor_fetcher=comp_fetcher,
                 enable_competitor_check=competitor_enabled,
                 competitor_fallback_mode="off" if search_mode == "simulated" else app_cfg.competitor_fallback_mode,
-                on_event=lambda msg: self._append_log(job_id, "phase2", msg),
+                on_event=_on_p2_log,
             )
             self._append_log(
                 job_id,
@@ -655,6 +744,10 @@ class JobManager:
                 },
             )
             self._update_job(job_id, status="completed", current_stage="done")
+        except JobCancelledError:
+            self._set_stage(job_id, "analyze", "failed", {"cancelled": True})
+            self._append_log(job_id, "phase2", "Run stopped by admin.", level="warn")
+            self._update_job(job_id, status="cancelled", team_followup=False, error=None)
         except Exception as exc:
             err_msg = str(exc)
             self._set_stage(job_id, "analyze", "failed", {"error": err_msg})
@@ -719,8 +812,7 @@ class JobManager:
             },
         )
         with self._lock:
-            self._jobs[job_id] = job
-            snapshot = job.model_copy(deep=True)
+            snapshot = self._register_job_locked(job)
 
         worker = threading.Thread(
             target=self._run_full_worker,
@@ -785,6 +877,7 @@ class JobManager:
                 fetch_client = OrchestratorClient(orch_cfg)
 
             def _on_discover_event(msg: str) -> None:
+                self._check_cancelled(job_id)
                 self._append_log(job_id, "discover", msg)
                 low = msg.lower()
                 if "page " in low or "crawl" in low:
@@ -804,6 +897,7 @@ class JobManager:
                         overall_progress_pct=17,
                     )
 
+            self._check_cancelled(job_id)
             discovery_res = discover_pdp_links(
                 job.url,
                 run_ctx,
@@ -847,6 +941,7 @@ class JobManager:
             self._update_job(job_id, retailer_preview=cur_preview)
 
             # Agent 2: Product Collector
+            self._check_cancelled(job_id)
             pdp_urls = load_urls_from_txt(run_ctx.pdp_urls_path)
             target_total = min(len(pdp_urls), app_cfg.pdp_count) if app_cfg.pdp_count else len(pdp_urls)
             self._append_log(
@@ -868,6 +963,7 @@ class JobManager:
             )
 
             def _on_fetch_progress(done: int, total: int, rec: FetchManifestRecord) -> None:
+                self._check_cancelled(job_id)
                 self._update_job(job_id, fetch_done=done, fetch_total=total)
                 pct_done = int(round((done / max(1, total)) * 100))
                 self._update_agent(
@@ -920,6 +1016,7 @@ class JobManager:
             )
 
             # Agent 3: Attribute Architect (Per-run category-agnostic LLM rules + extraction)
+            self._check_cancelled(job_id)
             self._append_log(
                 job_id,
                 "extract",
@@ -940,6 +1037,7 @@ class JobManager:
             llm_cfg = LLMConfig()
 
             def _on_extract_event(msg: str) -> None:
+                self._check_cancelled(job_id)
                 self._append_log(job_id, "extract", msg)
                 if "calling" in msg.lower():
                     self._update_agent(
@@ -986,6 +1084,7 @@ class JobManager:
             run_ctx.run_summary_path.write_text(summary.model_dump_json(indent=2), encoding="utf-8")
 
             # Agents 4-6: Phase 2 Intelligence Pipeline
+            self._check_cancelled(job_id)
             self._update_job(job_id, current_stage="analyze")
             self._set_stage(job_id, "analyze", "running")
             self._update_agent(
@@ -999,6 +1098,7 @@ class JobManager:
             )
 
             def _on_phase2_event(msg: str) -> None:
+                self._check_cancelled(job_id)
                 self._append_log(job_id, "phase2", msg)
                 low = msg.lower()
                 if "schema discovered" in low:
@@ -1135,6 +1235,27 @@ class JobManager:
                     domain=dataset.meta.domain,
                     category_name=dataset.meta.category_name,
                 )
+        except JobCancelledError:
+            final_status = "cancelled"
+            snap = self.get_job(job_id) or job
+            cur = snap.current_stage
+            self._write_backend_only_log(
+                run_ctx.run_id,
+                cur,
+                "Full pipeline stopped by admin.",
+                level="warn",
+            )
+            if cur in snap.stages:
+                self._set_stage(job_id, cur, "failed", {"cancelled": True})
+            self._update_agent(
+                job_id,
+                snap.active_agent,
+                status="failed",
+                detail_text="Stopped by admin",
+            )
+            self._update_job(job_id, status="cancelled", team_followup=False, error=None)
+            if self.auth_store is not None:
+                self.auth_store.update_run_record(run_ctx.run_id, status="cancelled")
         except Exception as exc:
             err_msg = str(exc)
             snap = self.get_job(job_id) or job
