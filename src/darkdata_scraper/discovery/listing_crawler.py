@@ -15,7 +15,11 @@ from bs4 import BeautifulSoup, Tag
 
 from darkdata_scraper.config import DiscoverySettings
 from darkdata_scraper.discovery.page_fetcher import ListingPageFetcher, MockFixtureFetcher
-from darkdata_scraper.discovery.pdp_classifier import PdpClassifier, extract_product_id
+from darkdata_scraper.discovery.pdp_classifier import (
+    PdpClassifier,
+    _registrable_host,
+    extract_product_id,
+)
 from darkdata_scraper.discovery.sampler import compute_target_ranks
 from darkdata_scraper.models import (
     CatalogListItem,
@@ -30,17 +34,17 @@ _COUNT_PATTERNS = [
 ]
 _EXTENDED_COUNT_PATTERNS = [
     re.compile(
-        r"\bof\s+([\d][,\.\s\d]{0,12})\s+(?:items?|products?|results?|styles?|articles?|pieces?|offers?|artikel|produkte|produits|artículos|articoli)\b",
+        r"\bof\s+([\d][,\.\s\d]{0,12})\s+(?:items?|products?|results?|styles?|articles?|pieces?|offers?|artikel|produkte|produits|art[ií]culos|productos|resultados|articulos|r[eé]sultats|resultats|ergebnisse|risultati|prodotti|articoli)\b",
         re.I,
     ),
     re.compile(
-        r"\b([\d][,\.\s\d]{0,12})\s+(?:items?|products?|styles?|results?|articles?|pieces?|offers?|artikel|produkte|produits|artículos|articoli)\b",
+        r"\b([\d][,\.\s\d]{0,12})\s+(?:items?|products?|styles?|results?|articles?|pieces?|offers?|artikel|produkte|produits|art[ií]culos|productos|resultados|articulos|r[eé]sultats|resultats|ergebnisse|risultati|prodotti|articoli)\b",
         re.I,
     ),
 ]
 _STANDALONE_COUNT_RE = re.compile(r"^\(?\s*([\d][,\.\s\d]{0,10})\s*\)?$")
 _PRICE_OR_PCT_DISQUALIFIER_RE = re.compile(r"[$€£₹%°]")
-_HIDDEN_PAGE_PARAMS = ("page", "p")
+_HIDDEN_PAGE_PARAMS = ("page", "p", "currentPage", "__path__/numeric", "__path__/page")
 _VISIBLE_PAGE_SIZE_PATTERNS = [
     re.compile(r"\bviewed\s+(\d+)\s+of\s+[\d,]+\b", re.I),
     re.compile(r"\bshowing\s+(?:\d+\s*[-–]\s*)?(\d+)\s+of\s+[\d,]+\b", re.I),
@@ -72,9 +76,58 @@ _IGNORED_FILTER_LABELS = frozenset(
         "view all",
     }
 )
-_PRICE_RE = re.compile(r"(?:[$€£₹]|USD|EUR|GBP|INR)\s*[\d,]+(?:\.\d{1,2})?", re.I)
+_PRICE_RE = re.compile(
+    r"(?:(?:[$€£₹]|USD|EUR|GBP|INR)\s*\d[\d.,]*|(?<![-\d.])\d[\d.,]*\s*(?:[$€£₹]|EUR|GBP|USD|INR)(?!\s*\d))",
+    re.I,
+)
 _REVIEW_COUNT_RE = re.compile(r"\((\d{1,5})\)|\b(\d{1,5})\s+reviews?\b", re.I)
-_PAGINATION_PARAM_RE = re.compile(r"[?&](page|p|pg)=(\d+)", re.I)
+_PAGINATION_PARAM_RE = re.compile(r"[?&](page|p|pg|currentPage|pageNumber|pn)=(\d+)", re.I)
+_PATH_PAGE_SUFFIX_RE = re.compile(
+    r"^/(?:(?P<num>\d+)|(?P<prefix>page|p|pg|pagina|seite)[/-]?(?P<pnum>\d+))$",
+    re.I,
+)
+_TRAILING_PAGE_STRIP_RE = re.compile(
+    r"/(?:\d+|(?:page|p|pg|pagina|seite)[/-]?\d+)$",
+    re.I,
+)
+_NEXT_TEXT_TOKENS = (
+    "next",
+    "siguiente",
+    "página siguiente",
+    "pagina siguiente",
+    "suivant",
+    "page suivante",
+    "weiter",
+    "nächste",
+    "nachste",
+    "successiva",
+    "avanti",
+    "próxima",
+    "proxima",
+)
+_NEXT_ARROW_TOKENS = {">", "›", "»", "→"}
+_EXPLICIT_NEXT_ARIA_RE = re.compile(
+    r"\b(?:next\s*page|go\s+to\s+next|p[aá]gina\s+siguiente|siguiente|page\s+suivante|n[aä]chste\s+seite|pagina\s+successiva)\b",
+    re.I,
+)
+_REC_ATTR_TOKENS = (
+    "recommend",
+    "you-may-also",
+    "also-bought",
+    "also-viewed",
+    "recently-viewed",
+    "similar-products",
+    "similar-items",
+    "cross-sell",
+    "upsell",
+    "related-products",
+    "complete-the-look",
+    "customers-also",
+)
+_REC_HEADING_RE = re.compile(
+    r"^(?:you\s+may\s+also\s+like|recommended\s+for\s+you|recently\s+viewed|customers\s+also\s+(?:bought|viewed)|similar\s+(?:products|items)|related\s+products)\b",
+    re.I,
+)
 
 
 @dataclass
@@ -405,8 +458,44 @@ def _iter_json_ld_blocks(payload: Any) -> list[dict[str, Any]]:
     return out
 
 
+_NON_CATALOG_COUNT_TOKENS = (
+    "filter",
+    "facet",
+    "refinement",
+    "sidebar",
+    "accordion",
+    "drawer",
+    "checkbox",
+    "swatch",
+)
+
+
+def _in_non_catalog_count_container(tag: Tag) -> bool:
+    """Ignore filter facet / nav / footer counts when detecting total category catalog size."""
+    for ancestor in [tag, *tag.parents]:
+        if not isinstance(ancestor, Tag) or ancestor.name in {"body", "html", "[document]"}:
+            break
+        if ancestor.name in {"header", "nav", "footer", "aside"}:
+            return True
+        attrs_blob = " ".join(
+            [
+                ancestor.get("id", ""),
+                " ".join(ancestor.get("class", [])),
+                ancestor.get("data-testid", ""),
+                ancestor.get("aria-label", ""),
+            ]
+        ).lower()
+        if any(tok in attrs_blob for tok in _NON_CATALOG_COUNT_TOKENS):
+            return True
+    return False
+
+
 def _extract_total_count(soup: BeautifulSoup, min_count: int = 1) -> int | None:
-    # 1. Check JSON-LD ItemList numberOfItems (including @graph / CollectionPage).
+    floor_val = max(min_count, 1)
+    ext_floor = max(min_count, 2)
+
+    # 1. Collect JSON-LD ItemList numberOfItems (some sites report page size instead of full catalog).
+    jsonld_counts: list[int] = []
     for script in soup.find_all("script", type=re.compile(r"ld\+json", re.I)):
         try:
             payload = json.loads(script.string or "")
@@ -415,25 +504,52 @@ def _extract_total_count(soup: BeautifulSoup, min_count: int = 1) -> int | None:
         for block in _iter_json_ld_blocks(payload):
             if block.get("@type") == "ItemList":
                 num = block.get("numberOfItems")
-                if isinstance(num, int) and num > 0:
-                    return num
+                if isinstance(num, int) and num >= floor_val:
+                    jsonld_counts.append(num)
+    best_jsonld = max(jsonld_counts) if jsonld_counts else None
 
-    # 2. Search visible product count banners using existing high-signal patterns first.
-    count_candidates = soup.select("[data-testid*='count' i], [class*='count' i], [class*='total' i], h1, p, span")
+    # 2. Search visible product count banners (ignoring filter/nav/footer chrome).
+    count_candidates = soup.select(
+        "[data-testid*='count' i], [class*='count' i], [class*='total' i], "
+        "[id*='result' i], [class*='result' i], [data-testid*='result' i], h1, h2, p, span"
+    )
+    of_banner_counts: list[int] = []
+    dom_counts: list[int] = []
     for el in count_candidates:
+        if _in_non_catalog_count_container(el):
+            continue
         txt = el.get_text(" ", strip=True)
         if len(txt) > 120:
             continue
-        for pat in _COUNT_PATTERNS:
-            m = pat.search(txt)
-            if m:
-                val = int(m.group(1).replace(",", ""))
-                if val > 0:
-                    return val
+        m_of = _COUNT_PATTERNS[0].search(txt)
+        if m_of:
+            val = int(m_of.group(1).replace(",", ""))
+            if val >= floor_val:
+                of_banner_counts.append(val)
+                dom_counts.append(val)
+            continue
+        m_plain = _COUNT_PATTERNS[1].search(txt)
+        if m_plain:
+            val = int(m_plain.group(1).replace(",", ""))
+            if val >= floor_val:
+                dom_counts.append(val)
+
+    best_dom = (
+        max(of_banner_counts)
+        if of_banner_counts
+        else (max(dom_counts) if dom_counts else None)
+    )
+    if best_dom is not None and best_jsonld is not None:
+        return max(best_dom, best_jsonld)
+    if best_dom is not None:
+        return best_dom
+    if best_jsonld is not None:
+        return best_jsonld
 
     # 3. Fallback: multilingual nouns & European dot/space thousand separators.
-    floor_val = max(min_count, 2)
     for el in count_candidates:
+        if _in_non_catalog_count_container(el):
+            continue
         txt = el.get_text(" ", strip=True)
         if len(txt) > 120:
             continue
@@ -441,7 +557,7 @@ def _extract_total_count(soup: BeautifulSoup, min_count: int = 1) -> int | None:
             m = pat.search(txt)
             if m:
                 val = _parse_formatted_int(m.group(1))
-                if val is not None and val >= floor_val:
+                if val is not None and val >= ext_floor:
                     return val
 
     # 4. Fallback: explicit count badges (e.g. data-testid="numberBadge") & H1-adjacent counters.
@@ -450,13 +566,15 @@ def _extract_total_count(soup: BeautifulSoup, min_count: int = 1) -> int | None:
         "[data-testid*='resultCount' i], [data-testid*='totalCount' i], [data-testid*='itemCount' i]"
     )
     for node in badge_nodes:
+        if _in_non_catalog_count_container(node):
+            continue
         txt = re.sub(r"\s+", " ", node.get_text(" ", strip=True)).strip()
         if _PRICE_OR_PCT_DISQUALIFIER_RE.search(txt):
             continue
         m = _STANDALONE_COUNT_RE.match(txt)
         if m:
             val = _parse_formatted_int(m.group(1))
-            if val is not None and val >= floor_val:
+            if val is not None and val >= ext_floor:
                 return val
 
     for h1 in soup.find_all("h1"):
@@ -464,7 +582,7 @@ def _extract_total_count(soup: BeautifulSoup, min_count: int = 1) -> int | None:
         if h1.parent is not None:
             heading_adjacent.extend(h1.parent.find_all(["span", "div", "small"], recursive=False))
         for sib in heading_adjacent:
-            if sib is h1:
+            if sib is h1 or _in_non_catalog_count_container(sib):
                 continue
             txt = re.sub(r"\s+", " ", sib.get_text(" ", strip=True)).strip()
             if not txt or len(txt) > 20 or _PRICE_OR_PCT_DISQUALIFIER_RE.search(txt):
@@ -472,37 +590,186 @@ def _extract_total_count(soup: BeautifulSoup, min_count: int = 1) -> int | None:
             m = _STANDALONE_COUNT_RE.match(txt)
             if m:
                 val = _parse_formatted_int(m.group(1))
-                if val is not None and val >= floor_val and not (1900 <= val <= 2099 and "," not in txt and "." not in txt):
+                if val is not None and val >= ext_floor and not (1900 <= val <= 2099 and "," not in txt and "." not in txt):
                     return val
 
     return None
 
 
-def _find_next_page_url(soup: BeautifulSoup, current_url: str) -> str | None:
+def _category_path_stem(path: str) -> str:
+    cleaned = (path or "/").rstrip("/") or "/"
+    stripped = _TRAILING_PAGE_STRIP_RE.sub("", cleaned)
+    return stripped or "/"
+
+
+def _is_same_category_pagination_url(candidate_url: str, base_url: str) -> bool:
+    """Verify a candidate pagination URL stays on the same site and category path."""
+    cand = urlparse(candidate_url)
+    base = urlparse(base_url)
+    if cand.scheme.lower() not in {"http", "https"} or not cand.netloc:
+        return False
+    if _registrable_host(cand.netloc) != _registrable_host(base.netloc):
+        return False
+    base_stem = _category_path_stem(base.path)
+    cand_path = (cand.path or "/").rstrip("/") or "/"
+    if cand_path == base_stem:
+        return True
+    if base_stem == "/":
+        return bool(_PATH_PAGE_SUFFIX_RE.match(cand_path))
+    if cand_path.startswith(base_stem + "/"):
+        tail = cand_path[len(base_stem) :]
+        return bool(_PATH_PAGE_SUFFIX_RE.match(tail))
+    return False
+
+
+def _is_recommendation_container(tag: Tag) -> bool:
+    """Detect recommendation/cross-sell carousels so non-category widgets don't loop pagination."""
+    for ancestor in [tag, *tag.parents]:
+        if not isinstance(ancestor, Tag) or ancestor.name in {"body", "html", "[document]"}:
+            break
+        if ancestor.name in {"section", "aside", "div"}:
+            attrs_blob = " ".join(
+                [
+                    ancestor.get("id", ""),
+                    " ".join(ancestor.get("class", [])),
+                    ancestor.get("data-testid", ""),
+                    ancestor.get("aria-label", ""),
+                ]
+            ).lower()
+            if any(tok in attrs_blob for tok in _REC_ATTR_TOKENS):
+                return True
+            if ancestor.name in {"section", "aside"} or "carousel" in attrs_blob:
+                heading = ancestor.find(["h2", "h3", "h4"], recursive=False)
+                if heading is None and ancestor.parent is not None and ancestor.name in {"section", "aside"}:
+                    heading = ancestor.find(["h2", "h3", "h4"])
+                if heading is not None:
+                    htxt = re.sub(r"\s+", " ", heading.get_text(" ", strip=True)).strip()
+                    if _REC_HEADING_RE.match(htxt):
+                        return True
+    return False
+
+
+def _find_next_page_url(
+    soup: BeautifulSoup,
+    current_url: str,
+    base_url: str | None = None,
+) -> str | None:
+    scope_base = base_url or current_url
+
+    def _valid(raw_href: str | None) -> str | None:
+        if not raw_href:
+            return None
+        href = raw_href.strip()
+        if not href or href.startswith(("#", "javascript:")):
+            return None
+        resolved = urljoin(current_url, href)
+        if resolved == current_url:
+            return None
+        if not _is_same_category_pagination_url(resolved, scope_base):
+            return None
+        return resolved
+
     link_next = soup.find("link", rel=lambda r: r and "next" in r)
-    if link_next and link_next.get("href"):
-        return urljoin(current_url, link_next["href"])
+    if link_next:
+        res = _valid(link_next.get("href"))
+        if res:
+            return res
+
     a_next = soup.find("a", rel=lambda r: r and "next" in r, href=True)
     if a_next:
-        return urljoin(current_url, a_next["href"])
-    for a in soup.select("a[aria-label*='next' i][href], a.next[href], .pagination a[href]"):
-        txt = a.get_text(" ", strip=True).lower()
-        aria = (a.get("aria-label") or "").lower()
-        if "next" in txt or "next" in aria or txt in {">", "›", "»"}:
-            return urljoin(current_url, a["href"])
+        res = _valid(a_next.get("href"))
+        if res:
+            return res
+
+    # Scoped pagination containers (supports English + European labels and arrows)
+    pag_selector = (
+        "nav[aria-label*='pag' i] a[href], "
+        "[class*='paginat' i] a[href], "
+        "[id*='paginat' i] a[href], "
+        "[data-testid*='paginat' i] a[href], "
+        "[data-testid*='next' i][href], "
+        "[role='navigation'][aria-label*='pag' i] a[href]"
+    )
+    for a in soup.select(pag_selector):
+        txt = re.sub(r"\s+", " ", a.get_text(" ", strip=True)).strip().lower()
+        aria = (a.get("aria-label") or "").strip().lower()
+        title = (a.get("title") or "").strip().lower()
+        cls_blob = " ".join(a.get("class", [])).lower()
+        blob = f"{txt} {aria} {title}"
+        is_next = (
+            any(tok in blob for tok in _NEXT_TEXT_TOKENS)
+            or txt in _NEXT_ARROW_TOKENS
+            or any(tok in cls_blob for tok in ("next", "siguiente", "suivant", "weiter"))
+        )
+        if is_next:
+            res = _valid(a.get("href"))
+            if res:
+                return res
+
+    # Fallback outside global nav/header/footer for minimalist storefronts (e.g. `<a href="?page=2">Next</a>`)
+    for a in soup.find_all("a", href=True):
+        if a.find_parent(["header", "footer"]) or _is_recommendation_container(a):
+            continue
+        if a.find_parent("nav") is not None:
+            nav = a.find_parent("nav")
+            nav_aria = (nav.get("aria-label") or "").lower() if nav else ""
+            nav_cls = " ".join(nav.get("class", [])).lower() if nav else ""
+            if "pag" not in nav_aria and "pag" not in nav_cls:
+                continue
+        txt = re.sub(r"\s+", " ", a.get_text(" ", strip=True)).strip().lower()
+        aria = (a.get("aria-label") or "").strip().lower()
+        cls_blob = " ".join(a.get("class", [])).lower()
+        if (
+            txt in _NEXT_TEXT_TOKENS
+            or txt in {f"{t} page" for t in ("next",)}
+            or _EXPLICIT_NEXT_ARIA_RE.search(aria)
+            or (a.name == "a" and "next" in cls_blob.split())
+        ):
+            res = _valid(a.get("href"))
+            if res:
+                return res
     return None
 
 
 def _detect_page_param(soup: BeautifulSoup, current_url: str) -> str | None:
     for el in soup.select("a[href], link[href]"):
-        m = _PAGINATION_PARAM_RE.search(el["href"])
+        raw_href = (el.get("href") or "").strip()
+        if not raw_href or raw_href.startswith(("#", "javascript:")):
+            continue
+        resolved = urljoin(current_url, raw_href)
+        if not _is_same_category_pagination_url(resolved, current_url):
+            continue
+        m = _PAGINATION_PARAM_RE.search(resolved)
         if m:
             return m.group(1)
     parsed = urlparse(current_url)
     qs = parse_qs(parsed.query)
-    for key in ("page", "p", "pg"):
+    for key in ("page", "p", "pg", "currentPage", "pageNumber", "pn"):
         if key in qs:
             return key
+    return None
+
+
+def _detect_path_pagination(soup: BeautifulSoup, base_url: str) -> str | None:
+    """Detect path-segment pagination templates like `/category/2/` or `/category/page/2`."""
+    base_stem = _category_path_stem(urlparse(base_url).path)
+    for el in soup.select("a[href], link[href]"):
+        raw_href = (el.get("href") or "").strip()
+        if not raw_href or raw_href.startswith(("#", "javascript:")):
+            continue
+        resolved = urljoin(base_url, raw_href)
+        if not _is_same_category_pagination_url(resolved, base_url):
+            continue
+        cand_path = (urlparse(resolved).path or "/").rstrip("/") or "/"
+        if cand_path == base_stem:
+            continue
+        tail = cand_path[len(base_stem.rstrip("/")) :]
+        m = _PATH_PAGE_SUFFIX_RE.match(tail)
+        if m:
+            if m.group("num"):
+                return "__path__/numeric"
+            pref = (m.group("prefix") or "page").lower()
+            return f"__path__/{pref}"
     return None
 
 
@@ -511,6 +778,23 @@ def _with_page_param(url: str, param: str, page_num: int) -> str:
     qs = parse_qs(parsed.query, keep_blank_values=True)
     qs[param] = [str(page_num)]
     return urlunparse(parsed._replace(query=urlencode(qs, doseq=True)))
+
+
+def _build_page_url(base_url: str, page_spec: str, page_num: int) -> str:
+    """Construct a page URL from either a query-param name or `__path__/<mode>` template."""
+    if not page_spec.startswith("__path__/"):
+        return _with_page_param(base_url, page_spec, page_num)
+    mode = page_spec.split("/", 1)[1]
+    parsed = urlparse(base_url)
+    had_trailing_slash = parsed.path.endswith("/")
+    stem = _category_path_stem(parsed.path).rstrip("/")
+    if page_num <= 1:
+        new_path = f"{stem}/" if had_trailing_slash or not stem else stem
+    elif mode == "numeric":
+        new_path = f"{stem}/{page_num}/" if had_trailing_slash else f"{stem}/{page_num}"
+    else:
+        new_path = f"{stem}/{mode}/{page_num}/" if had_trailing_slash else f"{stem}/{mode}/{page_num}"
+    return urlunparse(parsed._replace(path=new_path))
 
 
 def _infer_pdp_url_patterns(seed_urls: list[str]) -> list[UrlSignature]:
@@ -612,7 +896,11 @@ def _extract_page_items(
                         if u:
                             json_ld_urls.add(u)
 
-    def _scan_scope(scope_node: Tag | BeautifulSoup) -> tuple[list[OrganicListingItem], list[RejectedUrl], list[OrganicListingItem]]:
+    def _scan_scope(
+        scope_node: Tag | BeautifulSoup,
+        *,
+        skip_recommendations: bool = True,
+    ) -> tuple[list[OrganicListingItem], list[RejectedUrl], list[OrganicListingItem]]:
         accepted_with_idx: list[tuple[int, OrganicListingItem]] = []
         rejected_local: list[RejectedUrl] = []
         sponsored_local: list[OrganicListingItem] = []
@@ -621,6 +909,8 @@ def _extract_page_items(
         seen_sponsored: set[str] = set()
         for dom_idx, anchor in enumerate(scope_node.find_all("a", href=True)):
             if anchor.find_parent(["nav", "header", "footer"]):
+                continue
+            if skip_recommendations and _is_recommendation_container(anchor):
                 continue
             card = _find_card_container(anchor)
             if card is not anchor and _is_sponsored_container(card, settings.ad_indicators):
@@ -732,9 +1022,14 @@ def _extract_page_items(
     rejected_local: list[RejectedUrl] = []
     sponsored_local: list[OrganicListingItem] = []
     if primary_scope is not None:
-        items, rejected_local, sponsored_local = _scan_scope(primary_scope)
+        items, rejected_local, sponsored_local = _scan_scope(primary_scope, skip_recommendations=True)
     if not items:
-        items, rejected_local, sponsored_local = _scan_scope(soup)
+        items, rejected_local, sponsored_local = _scan_scope(soup, skip_recommendations=True)
+    if not items and page_num == 1:
+        if primary_scope is not None:
+            items, rejected_local, sponsored_local = _scan_scope(primary_scope, skip_recommendations=False)
+        if not items:
+            items, rejected_local, sponsored_local = _scan_scope(soup, skip_recommendations=False)
     rejected_out.extend(rejected_local)
     if sponsored_out is not None and sponsored_local:
         sponsored_out.extend(sponsored_local)
@@ -874,6 +1169,7 @@ def crawl_and_sample_listing(
     settings: DiscoverySettings,
     on_event: Callable[[str], None] | None = None,
     infinite_scroll_fn: Callable[..., tuple[list[OrganicListingItem], int]] | None = None,
+    initial_final_url: str | None = None,
 ) -> CrawlOutput:
     """
     Crawl organic PDP links in listing order, capture Page-1 filters, and apply 25-PDP sampling.
@@ -952,6 +1248,8 @@ def crawl_and_sample_listing(
     if total_detected is not None and total_pages is not None and total_pages > 1:
         page_size = max(page_size, math.ceil(total_detected / total_pages))
     page_param = _detect_page_param(p1_soup, sorted_url)
+    path_page_spec = None if page_param is not None else _detect_path_pagination(p1_soup, sorted_url)
+    active_page_spec: str | None = page_param or path_page_spec
 
     # Page-Jump Mode only when explicitly enabled (full_list_capture=False).
     if (
@@ -1113,11 +1411,25 @@ def crawl_and_sample_listing(
     p1_url_set = {it.url for it in p1_items}
     seen_pids: set[str] = {(it.product_id or extract_product_id(it.url)).lower() for it in p1_items}
     visited_page_urls: set[str] = {sorted_url}
-    current_url = sorted_url
+    if initial_final_url:
+        visited_page_urls.add(initial_final_url)
+    current_url = initial_final_url or sorted_url
     current_soup = p1_soup
     pages_fetched = 1
     consecutive_failures = 0
+    consecutive_low_yield = 0
+    crawl_start_ts = time.monotonic()
+    max_crawl_seconds = max(30, int(getattr(settings, "max_crawl_seconds", 300)))
+
     max_pages_limit = min(settings.max_pages, total_pages) if total_pages else settings.max_pages
+    if total_detected is not None and total_detected > len(p1_items) and len(p1_items) >= 4:
+        expected_pages = math.ceil(total_detected / len(p1_items))
+        max_pages_limit = min(max_pages_limit, max(expected_pages + 2, 3))
+    max_expected_items = (
+        math.ceil(total_detected * 1.15)
+        if (total_detected is not None and total_detected >= 10 and total_detected > len(p1_items))
+        else None
+    )
     start_page_num = 2
     used_infinite_scroll = False
 
@@ -1141,32 +1453,38 @@ def crawl_and_sample_listing(
                     time.sleep(delay)
         return last_resp
 
-    # Strictly fallback-only: when Page 1 has no explicit Next link or ?page= param,
-    # probe hidden URL pagination (?page=2 / ?p=2) before falling back to infinite scroll.
-    has_explicit_next = _find_next_page_url(p1_soup, sorted_url) is not None
+    # Strictly fallback-only: when Page 1 has no explicit Next link or ?page=/path param,
+    # probe hidden URL pagination (?page=2, ?p=2, /2/, /page/2) before falling back to infinite scroll.
+    has_explicit_next = _find_next_page_url(p1_soup, current_url, base_url=sorted_url) is not None
     should_probe_hidden_pagination = (
         not has_explicit_next
-        and page_param is None
+        and active_page_spec is None
         and bool(p1_items)
         and (total_detected is None or total_detected > len(p1_items))
     )
     if should_probe_hidden_pagination:
-        sorted_path = urlparse(sorted_url).path
-        for candidate_param in _HIDDEN_PAGE_PARAMS:
-            probe_url = _with_page_param(sorted_url, candidate_param, 2)
+        sorted_path = urlparse(sorted_url).path.rstrip("/")
+        for candidate_spec in _HIDDEN_PAGE_PARAMS:
+            probe_url = _build_page_url(sorted_url, candidate_spec, 2)
             if probe_url in visited_page_urls:
                 continue
             visited_page_urls.add(probe_url)
             probe_resp = fetcher.fetch_page(probe_url)
             if not probe_resp.ok:
                 continue
-            final_parsed = urlparse(probe_resp.final_url)
+            probe_final = probe_resp.final_url or probe_url
+            if not _is_same_category_pagination_url(probe_final, sorted_url):
+                continue
+            final_parsed = urlparse(probe_final)
             final_qs = parse_qs(final_parsed.query)
-            if final_parsed.path == sorted_path and candidate_param not in final_qs:
+            if candidate_spec.startswith("__path__/"):
+                if final_parsed.path.rstrip("/") == sorted_path:
+                    continue
+            elif final_parsed.path.rstrip("/") == sorted_path and candidate_spec not in final_qs:
                 continue
             probe_items, probe_soup = _extract_page_items(
                 probe_resp.text,
-                probe_url,
+                probe_final,
                 2,
                 classifier,
                 settings,
@@ -1184,9 +1502,10 @@ def crawl_and_sample_listing(
             if overlap_ratio >= 0.80:
                 continue
 
-            page_param = candidate_param
+            active_page_spec = candidate_spec
             pages_fetched += 1
-            current_url = probe_url
+            visited_page_urls.add(probe_final)
+            current_url = probe_final
             current_soup = probe_soup
             for item in probe_items:
                 pid_low = (item.product_id or extract_product_id(item.url)).lower()
@@ -1194,10 +1513,11 @@ def crawl_and_sample_listing(
                     seen_pids.add(pid_low)
                 raw_items.append(item)
             start_page_num = 3
-            _emit(f"Detected hidden URL pagination (?{candidate_param}=2 yielded {len(probe_items)} items)")
+            label = probe_url if candidate_spec.startswith("__path__/") else f"?{candidate_spec}=2"
+            _emit(f"Detected hidden URL pagination ({label} yielded {len(probe_items)} items)")
             break
 
-        if page_param is None and settings.infinite_scroll_enabled and (
+        if active_page_spec is None and settings.infinite_scroll_enabled and (
             infinite_scroll_fn is not None or not isinstance(fetcher, MockFixtureFetcher)
         ):
             _emit("No URL pagination found (?page=2 unchanged); trying headless infinite-scroll capture...")
@@ -1233,21 +1553,36 @@ def crawl_and_sample_listing(
 
     if not used_infinite_scroll:
         for page_num in range(start_page_num, max_pages_limit + 1):
-            if consecutive_failures > 0 and page_param:
-                next_url = _with_page_param(sorted_url, page_param, page_num)
+            if (time.monotonic() - crawl_start_ts) >= max_crawl_seconds:
+                _emit(f"Stopping listing crawl at page {page_num - 1}: reached time budget ({max_crawl_seconds}s).")
+                break
+            if max_expected_items is not None and len(seen_pids) >= max_expected_items:
+                _emit(
+                    f"Stopping listing crawl at page {page_num - 1}: collected {len(seen_pids)} unique products (catalog target ~{total_detected})."
+                )
+                break
+            if consecutive_failures > 0 and active_page_spec:
+                next_url = _build_page_url(sorted_url, active_page_spec, page_num)
             else:
-                next_url = _find_next_page_url(current_soup, current_url)
-                if not next_url and page_param:
-                    next_url = _with_page_param(sorted_url, page_param, page_num)
-            if not next_url or next_url in visited_page_urls:
+                next_url = _find_next_page_url(current_soup, current_url, base_url=sorted_url)
+                if not next_url and active_page_spec and (total_detected is None or len(seen_pids) < total_detected):
+                    next_url = _build_page_url(sorted_url, active_page_spec, page_num)
+            if (
+                not next_url
+                or next_url in visited_page_urls
+                or not _is_same_category_pagination_url(next_url, sorted_url)
+            ):
                 break
             visited_page_urls.add(next_url)
+            _emit(
+                f"Crawling listing page {page_num}/{max_pages_limit} ({len(seen_pids)} unique products captured)..."
+            )
             resp = _fetch_page_with_retry(next_url, page_num)
             if resp is None or not resp.ok:
                 if resp is not None and resp.status_code in {404, 410}:
                     break
                 consecutive_failures += 1
-                if consecutive_failures >= max(1, settings.max_consecutive_page_failures) or not page_param:
+                if consecutive_failures >= max(1, settings.max_consecutive_page_failures) or not active_page_spec:
                     _emit(
                         f"Stopping full-list crawl after {consecutive_failures} consecutive failed page(s) at page {page_num}."
                     )
@@ -1258,10 +1593,19 @@ def crawl_and_sample_listing(
                 )
                 continue
             consecutive_failures = 0
+            final_page_url = resp.final_url or next_url
+            if (final_page_url != next_url and final_page_url in visited_page_urls) or not _is_same_category_pagination_url(
+                final_page_url, sorted_url
+            ):
+                _emit(
+                    f"Stopping listing crawl at page {page_num}: redirected back or outside category ({final_page_url})."
+                )
+                break
+            visited_page_urls.add(final_page_url)
             pages_fetched += 1
             page_items, current_soup = _extract_page_items(
                 resp.text,
-                next_url,
+                final_page_url,
                 page_num,
                 classifier,
                 settings,
@@ -1273,6 +1617,14 @@ def crawl_and_sample_listing(
                 break
             if p1_url_set and (len({it.url for it in page_items} & p1_url_set) / len(page_items)) >= 0.80:
                 break
+            already_seen_count = sum(
+                1 for it in page_items if (it.product_id or extract_product_id(it.url)).lower() in seen_pids
+            )
+            if (already_seen_count / len(page_items)) >= 0.85:
+                _emit(
+                    f"Stopping listing crawl at page {page_num}: {already_seen_count}/{len(page_items)} products already seen."
+                )
+                break
             new_pid_added = 0
             for item in page_items:
                 pid_low = (item.product_id or extract_product_id(item.url)).lower()
@@ -1280,11 +1632,16 @@ def crawl_and_sample_listing(
                     seen_pids.add(pid_low)
                     new_pid_added += 1
                 raw_items.append(item)
-            current_url = next_url
-            if page_num % 10 == 0:
-                _emit(f"Full-list crawl page {page_num}: {len(seen_pids)} unique products captured so far...")
+            current_url = final_page_url
             if new_pid_added == 0:
                 break
+            if new_pid_added < 2:
+                consecutive_low_yield += 1
+                if consecutive_low_yield >= 2:
+                    _emit(f"Stopping listing crawl at page {page_num}: consecutive pages added fewer than 2 new products.")
+                    break
+            else:
+                consecutive_low_yield = 0
 
     strategy_label = (
         "infinite_scroll"

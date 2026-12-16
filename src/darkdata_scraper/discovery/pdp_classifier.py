@@ -99,6 +99,15 @@ def _is_pagination_anchor(anchor_tag: Tag | None) -> str | None:
     return None
 
 
+_CARD_PRICE_RE = re.compile(
+    r"(?:[$€£₹]\s*\d[\d.,]*|(?<![-\d.])\d[\d.,]*\s*[$€£₹](?!\s*\d)|\d+[.,]\d{2})"
+)
+_PATH_PAGINATION_SUFFIX_RE = re.compile(
+    r"^/(?:\d+|(?:page|p|pg|pagina|seite)[/-]?\d+)$",
+    re.I,
+)
+
+
 class PdpClassifier:
     """Normalizes candidate links and filters strictly to Product Detail Page URLs."""
 
@@ -188,6 +197,12 @@ class PdpClassifier:
         if _normalized_path_key(parsed.path) == self.base_path:
             return False, normalized, "same_listing_path"
 
+        cand_path_key = _normalized_path_key(parsed.path)
+        if self.base_path != "/" and cand_path_key.startswith(self.base_path + "/"):
+            tail = cand_path_key[len(self.base_path) :]
+            if _PATH_PAGINATION_SUFFIX_RE.match(tail):
+                return False, normalized, "pagination_path_segment"
+
         query_keys = {k.lower() for k in parse_qs(parsed.query, keep_blank_values=True)}
         if query_keys & _PAGINATION_QUERY_KEYS:
             return False, normalized, "pagination_query_param"
@@ -221,7 +236,7 @@ class PdpClassifier:
                     if (
                         len(txt) <= 500
                         and parent_div.find(["img", "picture"]) is not None
-                        and re.search(r"[$€£₹]\s*\d+|\d+[.,]\d{2}", txt)
+                        and _CARD_PRICE_RE.search(txt)
                     ):
                         card = parent_div
                         break
@@ -244,7 +259,7 @@ class PdpClassifier:
                 )
                 if is_single_tile:
                     has_img = card.find(["img", "picture"]) is not None
-                    has_price = bool(re.search(r"[$€£₹]\s*\d+|\d+[.,]\d{2}", card_text))
+                    has_price = bool(_CARD_PRICE_RE.search(card_text))
                     has_heading = card.find(["h2", "h3", "h4"]) is not None
                     if (has_img and has_price) or (
                         card.name in {"article", "li"}

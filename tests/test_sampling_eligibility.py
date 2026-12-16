@@ -267,3 +267,118 @@ def test_full_list_rules_1_to_6_skips_and_zero_double_fetch(tmp_path: Path):
     assert len(l_fetcher.calls) == l_calls_before
     assert res_reused.total_products_detected == 80
     assert res_reused.sampled_count == 25
+
+
+def test_rule5e_allows_dom_sku_differing_from_url_pid_and_still_catches_real_redirects():
+    from darkdata_scraper.discovery.eligibility import verify_pdp_page_loads
+    from darkdata_scraper.discovery.pdp_classifier import PdpClassifier
+    from darkdata_scraper.models import CatalogListItem
+
+    cat_url = "https://www.ulta.example.com/shop/tools-brushes/hair-styling-tools/flat-irons"
+    cand_url = "https://www.ulta.example.com/p/nano-titanium-prima-styling-iron-xlsImpprod14811003"
+    cand = CatalogListItem(
+        rank=1,
+        product_id="2501003",  # listing card data-sku differs from URL product ID xlsImpprod14811003
+        url=cand_url,
+        listing_page=1,
+        position_on_page=1,
+        title="Nano Titanium Prima Styling Iron",
+    )
+    valid_html = (
+        "<html><head><title>Nano Titanium | Ulta</title></head>"
+        "<body><h1>Nano Titanium Prima Styling Iron</h1>"
+        "<div class='product-description'><p>Titanium plated styling iron for sleek hair.</p></div>"
+        "</body></html>"
+    )
+    clf = PdpClassifier(cat_url, DiscoverySettings())
+
+    class _MockClient:
+        def __init__(self, final_url: str):
+            self.final_url = final_url
+
+        def health_check(self) -> OrchestratorHealth:
+            return OrchestratorHealth(ok=True, max_running=5, client_timeout_s=60.0)
+
+        def fetch_url(self, url: str, run_id: str, expected_text: str | None = None) -> FetchResult:
+            return FetchResult(
+                url=url,
+                ok=True,
+                agent_result="success",
+                http_status=200,
+                upstream_status_code=200,
+                final_url=self.final_url,
+                html_content=valid_html,
+            )
+
+    ok_same, rule_same, reason_same, _, _ = verify_pdp_page_loads(
+        cand, cat_url, clf, _MockClient(cand_url), "run-sku"
+    )
+    assert ok_same is True, f"Expected valid PDP when final_url matches candidate.url, got {rule_same}: {reason_same}"
+
+    redirected_url = "https://www.ulta.example.com/p/different-curling-iron-pimprod9999999"
+    ok_redir, rule_redir, reason_redir, _, _ = verify_pdp_page_loads(
+        cand, cat_url, clf, _MockClient(redirected_url), "run-redir"
+    )
+    assert ok_redir is False
+    assert rule_redir == "5e_page_load"
+    assert "Redirected to different product ID" in reason_redir
+
+
+def test_rule5e_circuit_breaker_stops_after_15_consecutive_failures(tmp_path: Path):
+    from darkdata_scraper.discovery.eligibility import select_eligible_25
+    from darkdata_scraper.discovery.pdp_classifier import PdpClassifier
+    from darkdata_scraper.models import CatalogListItem
+
+    cat_url = "https://www.blockedretail.example.com/shop/flat-irons"
+    items = [
+        CatalogListItem(
+            rank=i,
+            product_id=str(1000 + i),
+            url=f"https://www.blockedretail.example.com/p/flat-iron-{i}/prd/{1000 + i}",
+            listing_page=1,
+            position_on_page=i,
+            title=f"Flat Iron {i}",
+        )
+        for i in range(1, 31)
+    ]
+
+    class _BlockedClient:
+        def __init__(self):
+            self.calls: list[str] = []
+
+        def health_check(self) -> OrchestratorHealth:
+            return OrchestratorHealth(ok=True, max_running=5, client_timeout_s=60.0)
+
+        def fetch_url(self, url: str, run_id: str, expected_text: str | None = None) -> FetchResult:
+            self.calls.append(url)
+            return FetchResult(
+                url=url,
+                ok=False,
+                agent_result="blocked",
+                upstream_status_code=403,
+                permanent_failure=False,
+            )
+
+    settings = DiscoverySettings(sample_size=25, best_seller_count=10, long_tail_count=15)
+    client = _BlockedClient()
+    events: list[str] = []
+    sampled, audit = select_eligible_25(
+        catalog_items=items,
+        sponsored_items=[],
+        raw_items_count=len(items),
+        duplicates_removed=0,
+        listing_filters=[],
+        category_url=cat_url,
+        resolved_sorted_url=cat_url,
+        sort_source="default_order",
+        classifier=PdpClassifier(cat_url, settings),
+        settings=settings,
+        run_ctx=RunContext(run_id="circuit-test", runs_root=tmp_path),
+        pdp_verifier_client=client,
+        on_event=events.append,
+    )
+
+    assert len(client.calls) == 15
+    assert sampled == []
+    assert len(audit.picks) == 0
+    assert any("15 consecutive page-load failures" in e for e in events)

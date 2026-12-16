@@ -88,11 +88,13 @@ def discover_pdp_links(
         _emit(f"Sort resolved ({sort_res.sort_source}): {sort_res.resolved_url}")
         pages_extra = 0
         sorted_html = p1_resp.text
+        sorted_final_url = p1_resp.final_url or input_url
         if sort_res.resolved_url != input_url:
             _emit(f"Fetching sorted listing page 1: {sort_res.resolved_url}")
             sorted_resp = fetcher.fetch_page(sort_res.resolved_url, expected_text=expected_text)
             if sorted_resp.ok:
                 sorted_html = sorted_resp.text
+                sorted_final_url = sorted_resp.final_url or sort_res.resolved_url
                 pages_extra = 1
             else:
                 sort_res.resolved_url = input_url
@@ -101,7 +103,12 @@ def discover_pdp_links(
                 _emit("Sorted URL fetch failed; falling back to default page order")
 
         crawl = crawl_and_sample_listing(
-            sort_res.resolved_url, sorted_html, fetcher, settings, on_event=on_event
+            sort_res.resolved_url,
+            sorted_html,
+            fetcher,
+            settings,
+            on_event=on_event,
+            initial_final_url=sorted_final_url,
         )
         filters = crawl.listing_filters
         full_catalog_items = crawl.full_catalog_items

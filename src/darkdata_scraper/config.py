@@ -78,6 +78,7 @@ class DiscoverySettings(BaseModel):
     long_tail_count: int = 15
     full_list_capture: bool = True
     max_pages: int = 150
+    max_crawl_seconds: int = 300
     page_jump_threshold: int = 100
     collapse_variants: bool = True
     allow_cross_locale: bool = False

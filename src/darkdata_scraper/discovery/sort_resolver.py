@@ -5,15 +5,25 @@ from __future__ import annotations
 import re
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 
 from darkdata_scraper.config import DiscoverySettings
+from darkdata_scraper.discovery.pdp_classifier import _registrable_host
 from darkdata_scraper.models import SortResolution
 
 _SORT_PRIORITIES: list[tuple[int, re.Pattern[str]]] = [
-    (1, re.compile(r"\bbest[\s_-]*sell(?:er|ing|ers)?\b|\btop[\s_-]*sell", re.I)),
+    (
+        1,
+        re.compile(
+            r"\bbest[\s_-]*sell(?:er|ing|ers)?\b|\btop[\s_-]*sell|"
+            r"\bm[aá]s[\s_-]*vendidos?\b|\bmeilleures[\s_-]*ventes?\b|"
+            r"\bbestseller\b|\bbeliebteste\b|\bpi[uù][\s_-]*venduti\b|\bmais[\s_-]*vendidos?\b",
+            re.I,
+        ),
+    ),
     (2, re.compile(r"\bpopular(?:ity)?\b|\bmost[\s_-]*popular\b|\btrending\b", re.I)),
 ]
+_SORT_SUBPATH_RE = re.compile(r"(?:sort|order|best[-_]?sell|popular|vendidos|bestseller)", re.I)
 
 
 def _has_sort_param(url: str, sort_query_keys: list[str]) -> bool:
@@ -45,6 +55,31 @@ def _is_shopify_listing(url: str, html: str) -> bool:
         "cdn.shopify.com" in lowered
         or "shopify.theme" in lowered
         or "/collections/" in urlparse(url).path.lower()
+    )
+
+
+def _is_same_category_sort_url(candidate_url: str, input_url: str, sort_query_keys: list[str]) -> bool:
+    """Keep sort resolution locked to the user's category URL rather than header/navbar links."""
+    cand = urlparse(candidate_url)
+    base = urlparse(input_url)
+    if cand.scheme.lower() not in {"http", "https"} or not cand.netloc:
+        return False
+    if _registrable_host(cand.netloc) != _registrable_host(base.netloc):
+        return False
+    in_path = (base.path or "/").rstrip("/") or "/"
+    cand_path = (cand.path or "/").rstrip("/") or "/"
+    if cand_path == in_path:
+        return True
+    if cand_path.startswith(in_path.rstrip("/") + "/"):
+        extra = cand_path[len(in_path.rstrip("/")):]
+        if _has_sort_param(candidate_url, sort_query_keys) or _SORT_SUBPATH_RE.search(extra):
+            return True
+    return False
+
+
+def _in_global_chrome(tag: Tag) -> bool:
+    return tag.find_parent(["header", "nav", "footer"]) is not None or (
+        tag.find_parent(attrs={"role": "navigation"}) is not None
     )
 
 
@@ -98,10 +133,13 @@ def resolve_sorted_url(
                 target = _set_query_param(input_url, param_name, val)
             else:
                 continue
-            candidates.append((score, target, label or val))
+            if _is_same_category_sort_url(target, input_url, settings.sort_query_keys):
+                candidates.append((score, target, label or val))
 
-    # Check sort menu links.
+    # Check sort menu links (ignoring global navbar/header/footer links and off-category paths).
     for anchor in soup.find_all("a", href=True):
+        if _in_global_chrome(anchor):
+            continue
         href = anchor["href"].strip()
         if not href or href.startswith(("#", "javascript:")):
             continue
@@ -118,6 +156,8 @@ def resolve_sorted_url(
         if score is None:
             continue
         resolved = urljoin(input_url, href)
+        if not _is_same_category_sort_url(resolved, input_url, settings.sort_query_keys):
+            continue
         if _has_sort_param(resolved, settings.sort_query_keys) or "sort" in parent_hint:
             candidates.append((score, resolved, label))
 

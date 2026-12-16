@@ -253,6 +253,53 @@ export async function stopAdminRun(runId: string): Promise<{
   return handleJson<{ ok: boolean; run_id: string; status: string; was_active: boolean }>(res);
 }
 
+export async function deleteAdminRun(runId: string): Promise<{
+  ok: boolean;
+  run_id: string;
+  deleted_from_db: boolean;
+  deleted_from_disk: boolean;
+}> {
+  const res = await fetch(`./api/admin/runs/${encodeURIComponent(runId)}/delete`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  return handleJson<{
+    ok: boolean;
+    run_id: string;
+    deleted_from_db: boolean;
+    deleted_from_disk: boolean;
+  }>(res);
+}
+
+export async function deleteAdminUser(
+  userId: string,
+  deleteRuns = false
+): Promise<{
+  ok: boolean;
+  user_id: string;
+  email: string;
+  deleted_runs_count: number;
+  sheet_synced: boolean;
+  sheet_error: string | null;
+}> {
+  const res = await fetch(`./api/admin/users/${encodeURIComponent(userId)}/delete`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ delete_runs: deleteRuns }),
+  });
+  return handleJson<{
+    ok: boolean;
+    user_id: string;
+    email: string;
+    deleted_runs_count: number;
+    sheet_synced: boolean;
+    sheet_error: string | null;
+  }>(res);
+}
+
 export async function fetchDeliveryQueue(): Promise<DeliveryQueueItem[]> {
   const res = await fetch('./api/admin/delivery-queue', { credentials: 'same-origin' });
   const data = await handleJson<{ items: DeliveryQueueItem[] }>(res);

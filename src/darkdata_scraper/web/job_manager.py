@@ -188,6 +188,7 @@ class JobManager:
         self._jobs: dict[str, ScrapeJobState] = {}
         self._cancel_events: dict[str, threading.Event] = {}
         self._run_to_job: dict[str, str] = {}
+        self._purged_runs: set[str] = set()
 
     def get_job(self, job_id: str) -> ScrapeJobState | None:
         with self._lock:
@@ -195,10 +196,15 @@ class JobManager:
             return job.model_copy(deep=True) if job else None
 
     def _register_job_locked(self, job: ScrapeJobState) -> ScrapeJobState:
+        self._purged_runs.discard(job.run_id)
         self._jobs[job.job_id] = job
         self._cancel_events[job.job_id] = threading.Event()
         self._run_to_job[job.run_id] = job.job_id
         return job.model_copy(deep=True)
+
+    def _is_purged(self, run_id: str) -> bool:
+        with self._lock:
+            return run_id in self._purged_runs
 
     def _is_cancelled(self, job_id: str) -> bool:
         ev = self._cancel_events.get(job_id)
@@ -258,6 +264,29 @@ class JobManager:
 
         raise KeyError(f"Run not found: {run_id}")
 
+    def purge_run(self, run_id: str) -> bool:
+        """Stop any in-memory job for run_id and evict it from JobManager."""
+        with self._lock:
+            self._purged_runs.add(run_id)
+            job_id = self._run_to_job.get(run_id)
+            job = self._jobs.get(job_id) if job_id else None
+            is_active = job is not None and job.status in {"queued", "running"}
+
+        if is_active:
+            try:
+                self.cancel_run(run_id)
+            except KeyError:
+                pass
+
+        with self._lock:
+            evicted_jid = self._run_to_job.pop(run_id, None)
+            if evicted_jid:
+                ev = self._cancel_events.get(evicted_jid)
+                if ev is not None:
+                    ev.set()
+                self._jobs.pop(evicted_jid, None)
+            return evicted_jid is not None
+
     def _write_backend_only_log(
         self,
         run_id: str,
@@ -280,6 +309,8 @@ class JobManager:
             except Exception:
                 pass
 
+            if self._is_purged(run_id):
+                return
             try:
                 log_path = RunContext(run_id=run_id, runs_root=self.runs_root).backend_log_path
                 log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -584,13 +615,14 @@ class JobManager:
 
         except JobCancelledError:
             final_status = "cancelled"
-            cur = (self.get_job(job_id) or job).current_stage
-            if cur in {"discover", "fetch", "extract"}:
-                self._set_stage(job_id, cur, "failed", {"cancelled": True})
-            self._append_log(job_id, cur, "Run stopped by admin.", level="warn")
-            self._update_job(job_id, status="cancelled", team_followup=False, error=None)
-            if self.auth_store is not None:
-                self.auth_store.update_run_record(run_ctx.run_id, status="cancelled")
+            if not self._is_purged(run_ctx.run_id):
+                cur = (self.get_job(job_id) or job).current_stage
+                if cur in {"discover", "fetch", "extract"}:
+                    self._set_stage(job_id, cur, "failed", {"cancelled": True})
+                self._append_log(job_id, cur, "Run stopped by admin.", level="warn")
+                self._update_job(job_id, status="cancelled", team_followup=False, error=None)
+                if self.auth_store is not None:
+                    self.auth_store.update_run_record(run_ctx.run_id, status="cancelled")
         except Exception as exc:
             err_msg = str(exc)
             cur = (self.get_job(job_id) or job).current_stage
@@ -599,13 +631,14 @@ class JobManager:
             self._append_log(job_id, cur, f"Job failed: {err_msg}", level="error")
             self._update_job(job_id, status="failed", error=err_msg)
         finally:
-            try:
-                cost_tracker.write_reports(
-                    run_status=final_status,
-                    sample_size=sample_size_for_cost,
-                )
-            except Exception:
-                pass
+            if not self._is_purged(run_ctx.run_id):
+                try:
+                    cost_tracker.write_reports(
+                        run_status=final_status,
+                        sample_size=sample_size_for_cost,
+                    )
+                except Exception:
+                    pass
 
     def rerun_extract(self, run_id: str, rules_name: str | None = None) -> ExtractionQAReport:
         """Re-run Stage 3 offline extraction on an existing run directory."""
@@ -1237,73 +1270,76 @@ class JobManager:
                 )
         except JobCancelledError:
             final_status = "cancelled"
-            snap = self.get_job(job_id) or job
-            cur = snap.current_stage
-            self._write_backend_only_log(
-                run_ctx.run_id,
-                cur,
-                "Full pipeline stopped by admin.",
-                level="warn",
-            )
-            if cur in snap.stages:
-                self._set_stage(job_id, cur, "failed", {"cancelled": True})
-            self._update_agent(
-                job_id,
-                snap.active_agent,
-                status="failed",
-                detail_text="Stopped by admin",
-            )
-            self._update_job(job_id, status="cancelled", team_followup=False, error=None)
-            if self.auth_store is not None:
-                self.auth_store.update_run_record(run_ctx.run_id, status="cancelled")
+            if not self._is_purged(run_ctx.run_id):
+                snap = self.get_job(job_id) or job
+                cur = snap.current_stage
+                self._write_backend_only_log(
+                    run_ctx.run_id,
+                    cur,
+                    "Full pipeline stopped by admin.",
+                    level="warn",
+                )
+                if cur in snap.stages:
+                    self._set_stage(job_id, cur, "failed", {"cancelled": True})
+                self._update_agent(
+                    job_id,
+                    snap.active_agent,
+                    status="failed",
+                    detail_text="Stopped by admin",
+                )
+                self._update_job(job_id, status="cancelled", team_followup=False, error=None)
+                if self.auth_store is not None:
+                    self.auth_store.update_run_record(run_ctx.run_id, status="cancelled")
         except Exception as exc:
-            err_msg = str(exc)
-            snap = self.get_job(job_id) or job
-            cur = snap.current_stage
-            self._write_backend_only_log(
-                run_ctx.run_id,
-                cur,
-                f"Full pipeline stopped mid-run (handed off to team): {err_msg}",
-                level="error",
-            )
-            self._record_manual_followup(
-                snap,
-                run_ctx,
-                stage=cur,
-                agent_id=snap.active_agent,
-                internal_reason=err_msg,
-            )
-            if self.auth_store is not None:
-                self.auth_store.update_run_record(run_ctx.run_id, status="assisted_followup")
-                self.auth_store.record_delivery_queue_item(
-                    run_id=run_ctx.run_id,
-                    job_id=job_id,
-                    owner_user_id=snap.owner_user_id,
-                    input_url=snap.url,
-                    domain=str(snap.retailer_preview.get("domain") or ""),
-                    retailer_name=str(snap.retailer_preview.get("retailer_name") or ""),
-                    stopped_at_stage=cur,
+            if not self._is_purged(run_ctx.run_id):
+                err_msg = str(exc)
+                snap = self.get_job(job_id) or job
+                cur = snap.current_stage
+                self._write_backend_only_log(
+                    run_ctx.run_id,
+                    cur,
+                    f"Full pipeline stopped mid-run (handed off to team): {err_msg}",
+                    level="error",
+                )
+                self._record_manual_followup(
+                    snap,
+                    run_ctx,
+                    stage=cur,
+                    agent_id=snap.active_agent,
                     internal_reason=err_msg,
                 )
-            if cur in snap.stages:
-                self._set_stage(job_id, cur, "failed", {"team_followup": True})
-            self._update_agent(
-                job_id,
-                snap.active_agent,
-                status="failed",
-                detail_text="",
-            )
-            self._update_job(job_id, status="failed", team_followup=True, error=None, logs=[])
-        finally:
-            try:
-                cost_rep = cost_tracker.write_reports(
-                    run_status=final_status,
-                    sample_size=sample_size_for_cost,
-                )
-                if self.auth_store is not None and cost_rep is not None:
-                    self.auth_store.update_run_record(
-                        run_ctx.run_id,
-                        cost_usd=cost_rep.totals.total_cost_usd,
+                if self.auth_store is not None:
+                    self.auth_store.update_run_record(run_ctx.run_id, status="assisted_followup")
+                    self.auth_store.record_delivery_queue_item(
+                        run_id=run_ctx.run_id,
+                        job_id=job_id,
+                        owner_user_id=snap.owner_user_id,
+                        input_url=snap.url,
+                        domain=str(snap.retailer_preview.get("domain") or ""),
+                        retailer_name=str(snap.retailer_preview.get("retailer_name") or ""),
+                        stopped_at_stage=cur,
+                        internal_reason=err_msg,
                     )
-            except Exception:
-                pass
+                if cur in snap.stages:
+                    self._set_stage(job_id, cur, "failed", {"team_followup": True})
+                self._update_agent(
+                    job_id,
+                    snap.active_agent,
+                    status="failed",
+                    detail_text="",
+                )
+                self._update_job(job_id, status="failed", team_followup=True, error=None, logs=[])
+        finally:
+            if not self._is_purged(run_ctx.run_id):
+                try:
+                    cost_rep = cost_tracker.write_reports(
+                        run_status=final_status,
+                        sample_size=sample_size_for_cost,
+                    )
+                    if self.auth_store is not None and cost_rep is not None:
+                        self.auth_store.update_run_record(
+                            run_ctx.run_id,
+                            cost_usd=cost_rep.totals.total_cost_usd,
+                        )
+                except Exception:
+                    pass

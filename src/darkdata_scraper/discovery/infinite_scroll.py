@@ -13,11 +13,15 @@ if TYPE_CHECKING:
     from darkdata_scraper.discovery.listing_crawler import OrganicListingItem
 
 _CONSENT_BUTTON_RE = re.compile(
-    r"^(?:accept(?:\s+all)?|agree|allow(?:\s+all)?|alle akzeptieren|alles akzeptieren|zustimmen|ok|got it)$",
+    r"^(?:accept(?:\s+all)?|agree|allow(?:\s+all)?|"
+    r"alle\s+akzeptieren|alles\s+akzeptieren|zustimmen|"
+    r"aceptar(?:\s+todo)?|tout\s+accepter|accetta\s+tutto|aceitar\s+tudo|ok|got it)$",
     re.I,
 )
 _LOAD_MORE_BUTTON_RE = re.compile(
-    r"\b(?:load\s*more|show\s*more|view\s*more|more\s*products|mehr\s*anzeigen|mehr\s*laden|voir\s*plus)\b",
+    r"\b(?:load\s*more|show\s*more|view\s*more|more\s*products|"
+    r"mehr\s*anzeigen|mehr\s*laden|voir\s*plus|"
+    r"ver\s*m[aá]s|cargar\s*m[aá]s|mostrar\s*m[aá]s|mostra\s+altro|carregar\s+mais)\b",
     re.I,
 )
 _SCROLL_USER_AGENT = (

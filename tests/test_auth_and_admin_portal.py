@@ -1006,3 +1006,226 @@ def test_admin_can_stop_ongoing_and_stale_runs_without_delivery_queue_pollution(
         headers=admin_cookie,
     )
     assert st_missing == 404
+
+
+@responses.activate
+def test_admin_delete_run_and_delete_user_full_cleanup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import threading
+    import darkdata_scraper.web.job_manager as jm_mod
+
+    bridge_url = "https://script.google.com/macros/s/test-delete-bridge/exec"
+    monkeypatch.setenv("ADMIN_USERNAME", "rootadmin")
+    monkeypatch.setenv("ADMIN_PASSWORD", "SecretAdmin!2026")
+    monkeypatch.setenv("GOOGLE_APPS_SCRIPT_URL", bridge_url)
+    monkeypatch.setenv("GOOGLE_APPS_SCRIPT_SECRET", "bridge-secret-del")
+    monkeypatch.setenv("GOOGLE_SHEET_TAB_NAME", "Users")
+    monkeypatch.setenv("EMAIL_PROVIDER", "disabled")
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+
+    sheet_rows: list[dict] = []
+
+    def _apps_script_handler(request):
+        payload = json.loads(request.body.decode("utf-8"))
+        action = payload["action"]
+        if action == "append":
+            next_idx = len(sheet_rows) + 2
+            sheet_rows.append({"row_index": next_idx, "data": dict(payload["data"])})
+            return (200, {}, json.dumps({"ok": True, "row_index": next_idx}))
+        if action == "update_row":
+            target_idx = int(payload["row_index"])
+            for row in sheet_rows:
+                if row["row_index"] == target_idx:
+                    row["data"].update(payload["data"])
+                    return (200, {}, json.dumps({"ok": True, "row_index": target_idx}))
+            return (200, {}, json.dumps({"ok": False, "error": "Row not found"}))
+        return (200, {}, json.dumps({"ok": True, "rows": sheet_rows}))
+
+    responses.add_callback(
+        responses.POST,
+        bridge_url,
+        callback=_apps_script_handler,
+        content_type="application/json",
+    )
+
+    runs_root = tmp_path / "runs"
+    app = WebApp(
+        runs_root=runs_root,
+        fixtures_dir=Path(__file__).parent / "fixtures",
+        auth_db_path=tmp_path / "data" / "portal.db",
+        require_auth=True,
+    )
+
+    _, _, _, adm_hdrs = app.handle_post(
+        "/api/auth/login",
+        json.dumps({"user_id": "rootadmin", "password": "SecretAdmin!2026"}).encode("utf-8"),
+    )
+    admin_cookie = _extract_cookie_header(adm_hdrs)
+
+    # Create two users synced to sheet
+    _, _, u1_body, _ = app.handle_post(
+        "/api/admin/users",
+        json.dumps({"email": "alice@brandone.com", "special_access": True}).encode("utf-8"),
+        headers=admin_cookie,
+    )
+    u1 = json.loads(u1_body)["user"]
+    u1_pw = json.loads(u1_body)["generated_password"]
+
+    _, _, u2_body, _ = app.handle_post(
+        "/api/admin/users",
+        json.dumps({"email": "bob@brandtwo.com", "special_access": True}).encode("utf-8"),
+        headers=admin_cookie,
+    )
+    u2 = json.loads(u2_body)["user"]
+    u2_pw = json.loads(u2_body)["generated_password"]
+
+    _, _, _, u1_hdrs = app.handle_post(
+        "/api/auth/login",
+        json.dumps({"user_id": u1["user_id"], "password": u1_pw}).encode("utf-8"),
+    )
+    u1_cookie = _extract_cookie_header(u1_hdrs)
+
+    _, _, _, u2_hdrs = app.handle_post(
+        "/api/auth/login",
+        json.dumps({"user_id": u2["user_id"], "password": u2_pw}).encode("utf-8"),
+    )
+    u2_cookie = _extract_cookie_header(u2_hdrs)
+
+    # 1. Create a disk run + delivery queue entry + legacy JSONL record for Alice
+    run_a = "run-alice-1"
+    app.auth_store.reserve_run_slot(
+        owner_user_id=u1["user_id"],
+        run_id=run_a,
+        job_id="j1",
+        input_url="https://brandone.com/boots",
+        domain="brandone.com",
+        retailer_name="BrandOne",
+    )
+    app.auth_store.update_run_record(run_a, status="assisted_followup")
+    app.auth_store.record_delivery_queue_item(
+        run_id=run_a,
+        job_id="j1",
+        owner_user_id=u1["user_id"],
+        input_url="https://brandone.com/boots",
+        domain="brandone.com",
+        retailer_name="BrandOne",
+        stopped_at_stage="discover",
+        internal_reason="blocked",
+    )
+    (runs_root / run_a).mkdir(parents=True, exist_ok=True)
+    (runs_root / run_a / "dashboard_data.json").write_text('{"meta":{"retailer_name":"BrandOne"}}', encoding="utf-8")
+    (runs_root / "manual_followup_requests.jsonl").write_text(
+        json.dumps({"run_id": run_a, "retailer_name": "BrandOne"}) + "\n"
+        + json.dumps({"run_id": "keep-other-run", "retailer_name": "Other"}) + "\n",
+        encoding="utf-8",
+    )
+
+    # Non-admin cannot delete a run
+    st_forb, _, _, _ = app.handle_post(f"/api/admin/runs/{run_a}/delete", b"{}", headers=u1_cookie)
+    assert st_forb == 403
+
+    # Admin deletes run_a -> cleared from DB, disk, delivery_queue, and manual_followup_requests.jsonl
+    st_del_r, _, del_r_body, _ = app.handle_post(f"/api/admin/runs/{run_a}/delete", b"{}", headers=admin_cookie)
+    assert st_del_r == 200
+    assert json.loads(del_r_body)["deleted_from_disk"] is True
+    assert not (runs_root / run_a).exists()
+    assert app.auth_store.get_run_record(run_a) is None
+    assert all(r["run_id"] != run_a for r in app.auth_store.list_all_runs(runs_root))
+    assert all(q["run_id"] != run_a for q in app.auth_store.list_delivery_queue(runs_root))
+    jsonl_left = (runs_root / "manual_followup_requests.jsonl").read_text(encoding="utf-8")
+    assert run_a not in jsonl_left and "keep-other-run" in jsonl_left
+
+    # 2. Legacy disk-only run can also be deleted
+    legacy_id = "legacy-disk-only-2026"
+    (runs_root / legacy_id).mkdir(parents=True, exist_ok=True)
+    (runs_root / legacy_id / "dashboard_data.json").write_text('{"meta":{"retailer_name":"Legacy"}}', encoding="utf-8")
+    st_leg, _, _, _ = app.handle_post(f"/api/admin/runs/{legacy_id}/delete", b"{}", headers=admin_cookie)
+    assert st_leg == 200
+    assert not (runs_root / legacy_id).exists()
+
+    # 3. Active running job can be deleted directly (stops thread & keeps dir gone)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def _slow_discover(*args, **kwargs):
+        entered.set()
+        release.wait(timeout=4.0)
+        if kwargs.get("on_event"):
+            kwargs["on_event"]("abort gate")
+        raise AssertionError("Should have cancelled")
+
+    monkeypatch.setattr(jm_mod, "discover_pdp_links", _slow_discover)
+    _, _, live_body, _ = app.handle_post(
+        "/api/analyze-url",
+        json.dumps({"url": "https://brandone.com/coats", "mode": "mock"}).encode("utf-8"),
+        headers=u1_cookie,
+    )
+    live_rid = json.loads(live_body)["run_id"]
+    assert entered.wait(timeout=3.0)
+    st_del_live, _, _, _ = app.handle_post(f"/api/admin/runs/{live_rid}/delete", b"{}", headers=admin_cookie)
+    assert st_del_live == 200
+    release.set()
+    time.sleep(0.25)
+    assert not (runs_root / live_rid).exists()
+    assert app.auth_store.get_run_record(live_rid) is None
+
+    # 4. Cannot delete admin user
+    st_adm_del, _, _, _ = app.handle_post("/api/admin/users/rootadmin/delete", b"{}", headers=admin_cookie)
+    assert st_adm_del == 400
+
+    # 5. Delete Alice with delete_runs=False -> revokes session, keeps her remaining run archived, marks sheet Deleted
+    app.auth_store.reserve_run_slot(
+        owner_user_id=u1["user_id"],
+        run_id="alice-keep-run",
+        job_id="j2",
+        input_url="https://brandone.com/bags",
+        domain="brandone.com",
+        retailer_name="BrandOne",
+    )
+    (runs_root / "alice-keep-run").mkdir(parents=True, exist_ok=True)
+    st_du1, _, du1_body, _ = app.handle_post(
+        f"/api/admin/users/{u1['user_id']}/delete",
+        json.dumps({"delete_runs": False}).encode("utf-8"),
+        headers=admin_cookie,
+    )
+    assert st_du1 == 200
+    du1_res = json.loads(du1_body)
+    assert du1_res["deleted_runs_count"] == 0
+    assert du1_res["sheet_synced"] is True
+    assert sheet_rows[0]["data"]["Provisioning Status"] == "Deleted"
+    assert app.auth_store.get_user(u1["user_id"]) is None
+    _, _, me_u1_after, _ = app.handle_get("/api/auth/me", headers=u1_cookie)
+    assert json.loads(me_u1_after)["authenticated"] is False
+    kept_rec = app.auth_store.get_run_record("alice-keep-run")
+    assert kept_rec is not None and kept_rec["owner_user_id"] == f"deleted:{u1['user_id']}"
+
+    # 6. Delete Bob with delete_runs=True -> deletes Bob AND his owned runs from DB+disk, and sync_once ignores Deleted rows!
+    app.auth_store.reserve_run_slot(
+        owner_user_id=u2["user_id"],
+        run_id="bob-cascade-run",
+        job_id="j3",
+        input_url="https://brandtwo.com/shoes",
+        domain="brandtwo.com",
+        retailer_name="BrandTwo",
+    )
+    (runs_root / "bob-cascade-run").mkdir(parents=True, exist_ok=True)
+    st_du2, _, du2_body, _ = app.handle_post(
+        f"/api/admin/users/{u2['user_id']}/delete",
+        json.dumps({"delete_runs": True}).encode("utf-8"),
+        headers=admin_cookie,
+    )
+    assert st_du2 == 200
+    du2_res = json.loads(du2_body)
+    assert du2_res["deleted_runs_count"] == 1
+    assert not (runs_root / "bob-cascade-run").exists()
+    assert app.auth_store.get_run_record("bob-cascade-run") is None
+    assert sheet_rows[1]["data"]["Provisioning Status"] == "Deleted"
+
+    # Simulate deleted lead having empty User ID/Password in sheet -> must NOT be re-imported on sync!
+    sheet_rows[0]["data"]["User ID"] = ""
+    sheet_rows[0]["data"]["Password"] = ""
+    sync_res = app.sheets_sync.sync_once()
+    assert sync_res["imported_users"] == 0
+    assert app.auth_store.find_user_by_email("alice@brandone.com") is None

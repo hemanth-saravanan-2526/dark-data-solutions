@@ -18,6 +18,7 @@ import {
   Shield,
   Sparkles,
   StopCircle,
+  Trash2,
   UserPlus,
   Users,
   X,
@@ -34,6 +35,8 @@ import type {
 } from '../types';
 import {
   createAdminUser,
+  deleteAdminRun,
+  deleteAdminUser,
   fetchAdminOverview,
   fetchAdminRuns,
   fetchAdminUsers,
@@ -55,6 +58,7 @@ interface AdminPortalViewProps {
   onOpenDashboard: (runId: string) => void;
   onStartNewAnalysis: () => void;
   onAuthError: () => void;
+  onRunsChanged?: () => void;
 }
 
 function formatUsd(val: number | null | undefined): string {
@@ -78,6 +82,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   onOpenDashboard,
   onStartNewAnalysis,
   onAuthError,
+  onRunsChanged,
 }) => {
   const [activeTab, setActiveTab] = useState<AdminTab>('users');
   const [loading, setLoading] = useState<boolean>(true);
@@ -130,6 +135,17 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [sendingEmailUserId, setSendingEmailUserId] = useState<string | null>(null);
   const [stoppingRunId, setStoppingRunId] = useState<string | null>(null);
+
+  // Destructive Delete Confirmation Modals
+  const [deleteRunTarget, setDeleteRunTarget] = useState<{
+    run_id: string;
+    retailer_name: string;
+    owner_user_id: string;
+    status: string;
+  } | null>(null);
+  const [deleteUserTarget, setDeleteUserTarget] = useState<AuthUser | null>(null);
+  const [deleteUserIncludeRuns, setDeleteUserIncludeRuns] = useState(false);
+  const [deletingTargetId, setDeletingTargetId] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     try {
@@ -453,6 +469,65 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
       });
     } finally {
       setStoppingRunId(null);
+    }
+  };
+
+  const handleConfirmDeleteRun = async () => {
+    if (!deleteRunTarget) return;
+    const target = deleteRunTarget;
+    setDeletingTargetId(target.run_id);
+    try {
+      await deleteAdminRun(target.run_id);
+      setDeleteRunTarget(null);
+      setBannerMessage({
+        type: 'success',
+        text: `Permanently deleted run ${target.run_id} (${target.retailer_name || target.run_id}).`,
+      });
+      await loadAll();
+      onRunsChanged?.();
+    } catch (err) {
+      setBannerMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to delete run.',
+      });
+    } finally {
+      setDeletingTargetId(null);
+    }
+  };
+
+  const openDeleteUserModal = (u: AuthUser) => {
+    setDeleteUserIncludeRuns(false);
+    setDeleteUserTarget(u);
+  };
+
+  const handleConfirmDeleteUser = async () => {
+    if (!deleteUserTarget) return;
+    const target = deleteUserTarget;
+    setDeletingTargetId(target.user_id);
+    try {
+      const res = await deleteAdminUser(target.user_id, deleteUserIncludeRuns);
+      setDeleteUserTarget(null);
+      setDeleteUserIncludeRuns(false);
+      const runsPart =
+        res.deleted_runs_count > 0
+          ? ` and ${res.deleted_runs_count} owned run(s)`
+          : '';
+      const sheetPart = res.sheet_synced ? ' Sheet row marked Deleted.' : '';
+      setBannerMessage({
+        type: 'success',
+        text: `Permanently deleted user ${res.user_id}${runsPart}.${sheetPart}`,
+      });
+      await loadAll();
+      if (res.deleted_runs_count > 0) {
+        onRunsChanged?.();
+      }
+    } catch (err) {
+      setBannerMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to delete user.',
+      });
+    } finally {
+      setDeletingTargetId(null);
     }
   };
 
@@ -917,6 +992,17 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                             >
                               {u.is_active ? 'Suspend' : 'Activate'}
                             </button>
+                            {u.role !== 'admin' && (
+                              <button
+                                type="button"
+                                onClick={() => openDeleteUserModal(u)}
+                                title={`Permanently delete user ${u.user_id}`}
+                                className="inline-flex items-center gap-1 rounded border border-red-200 bg-white px-2 py-1 text-[11.5px] font-semibold text-red-600 hover:bg-red-50 hover:text-red-700"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                <span>Delete</span>
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1070,6 +1156,22 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                                 <span>HTML</span>
                               </a>
                             )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDeleteRunTarget({
+                                  run_id: r.run_id,
+                                  retailer_name: r.retailer_name || r.domain || r.run_id,
+                                  owner_user_id: r.owner_user_id,
+                                  status: r.status,
+                                })
+                              }
+                              title={`Permanently delete run ${r.run_id}`}
+                              className="inline-flex items-center gap-1 rounded-[5px] border border-red-200 bg-white px-2.5 py-1.5 text-[12px] font-semibold text-red-600 transition-colors hover:bg-red-50 hover:text-red-700"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Delete</span>
+                            </button>
                           </div>
                         </td>
                       </tr>
@@ -1158,26 +1260,44 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                           {formatDate(item.created_at)}
                         </td>
                         <td className="px-4 py-3 align-top text-right">
-                          <select
-                            value={item.delivery_status}
-                            onChange={(e) =>
-                              handleDeliveryStatusChange(
-                                item.run_id,
-                                e.target.value as DeliveryStatus
-                              )
-                            }
-                            className={`rounded-[5px] border px-2.5 py-1.5 text-[12px] font-bold focus:outline-none ${
-                              item.delivery_status === 'delivered'
-                                ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                                : item.delivery_status === 'in_progress'
-                                  ? 'border-amber-200 bg-amber-50 text-amber-800'
-                                  : 'border-[#ff7a00]/40 bg-[#fff7f2] text-[#d36500]'
-                            }`}
-                          >
-                            <option value="pending">Pending</option>
-                            <option value="in_progress">In Progress</option>
-                            <option value="delivered">Delivered</option>
-                          </select>
+                          <div className="inline-flex items-center justify-end gap-2">
+                            <select
+                              value={item.delivery_status}
+                              onChange={(e) =>
+                                handleDeliveryStatusChange(
+                                  item.run_id,
+                                  e.target.value as DeliveryStatus
+                                )
+                              }
+                              className={`rounded-[5px] border px-2.5 py-1.5 text-[12px] font-bold focus:outline-none ${
+                                item.delivery_status === 'delivered'
+                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                  : item.delivery_status === 'in_progress'
+                                    ? 'border-amber-200 bg-amber-50 text-amber-800'
+                                    : 'border-[#ff7a00]/40 bg-[#fff7f2] text-[#d36500]'
+                              }`}
+                            >
+                              <option value="pending">Pending</option>
+                              <option value="in_progress">In Progress</option>
+                              <option value="delivered">Delivered</option>
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDeleteRunTarget({
+                                  run_id: item.run_id,
+                                  retailer_name: item.retailer_name || item.domain || item.run_id,
+                                  owner_user_id: item.owner_user_id,
+                                  status: 'assisted_followup',
+                                })
+                              }
+                              title={`Permanently delete run ${item.run_id}`}
+                              className="inline-flex items-center gap-1 rounded-[5px] border border-red-200 bg-white px-2.5 py-1.5 text-[12px] font-semibold text-red-600 transition-colors hover:bg-red-50 hover:text-red-700"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Delete</span>
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -1513,6 +1633,194 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* DELETE RUN CONFIRMATION MODAL */}
+      {deleteRunTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[1px]"
+          onClick={() => {
+            if (!deletingTargetId) setDeleteRunTarget(null);
+          }}
+        >
+          <div
+            className="w-full max-w-[460px] rounded-[20px] border border-red-200 bg-white p-6 shadow-2xl sm:p-7"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-red-700">
+                <AlertTriangle className="h-3.5 w-3.5" />
+                Permanent Deletion
+              </span>
+              <button
+                type="button"
+                disabled={Boolean(deletingTargetId)}
+                onClick={() => setDeleteRunTarget(null)}
+                className="rounded p-1 text-[#4a5b6d] hover:bg-[#f2f3f5] hover:text-black disabled:opacity-50"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <h2 className="mt-3 font-editorial text-[22px] font-semibold text-black">
+              Delete Run Permanently?
+            </h2>
+            <p className="mt-1.5 text-[13px] leading-relaxed text-[#4a5b6d]">
+              This will permanently remove the run, saved Dark Data report, HTML export, workbooks,
+              and queue records. If the run is currently active, it will be stopped first.{' '}
+              <strong className="text-red-700">This action cannot be undone.</strong>
+            </p>
+
+            <div className="mt-4 space-y-1.5 rounded-[12px] border border-[#e5e5e5] bg-[#f8f8f8] p-3.5 text-[12.5px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[#4a5b6d]">Retailer</span>
+                <span className="font-bold text-black">{deleteRunTarget.retailer_name}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[#4a5b6d]">Run ID</span>
+                <span className="font-mono text-[12px] font-semibold text-black">
+                  {deleteRunTarget.run_id}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[#4a5b6d]">Owner</span>
+                <span className="font-semibold text-black">{deleteRunTarget.owner_user_id}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[#4a5b6d]">Status</span>
+                <span className="font-semibold uppercase text-black">{deleteRunTarget.status}</span>
+              </div>
+            </div>
+
+            <div className="mt-5 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={Boolean(deletingTargetId)}
+                onClick={() => setDeleteRunTarget(null)}
+                className="rounded-[6px] border border-[#e5e5e5] px-4 py-2 text-[13px] font-semibold text-[#4a5b6d] hover:bg-[#f2f3f5] disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingTargetId === deleteRunTarget.run_id}
+                onClick={handleConfirmDeleteRun}
+                className="inline-flex items-center gap-1.5 rounded-[6px] bg-red-600 px-4 py-2 text-[13px] font-bold text-white hover:bg-red-700 disabled:opacity-60"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>
+                  {deletingTargetId === deleteRunTarget.run_id
+                    ? 'Deleting...'
+                    : 'Delete Run Permanently'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DELETE USER CONFIRMATION MODAL */}
+      {deleteUserTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[1px]"
+          onClick={() => {
+            if (!deletingTargetId) setDeleteUserTarget(null);
+          }}
+        >
+          <div
+            className="w-full max-w-[470px] rounded-[20px] border border-red-200 bg-white p-6 shadow-2xl sm:p-7"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-red-700">
+                <AlertTriangle className="h-3.5 w-3.5" />
+                Permanent Account Deletion
+              </span>
+              <button
+                type="button"
+                disabled={Boolean(deletingTargetId)}
+                onClick={() => setDeleteUserTarget(null)}
+                className="rounded p-1 text-[#4a5b6d] hover:bg-[#f2f3f5] hover:text-black disabled:opacity-50"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <h2 className="mt-3 font-editorial text-[22px] font-semibold text-black">
+              Delete User Permanently?
+            </h2>
+            <p className="mt-1.5 text-[13px] leading-relaxed text-[#4a5b6d]">
+              This will permanently delete this user account, revoke any active sessions immediately,
+              and mark their Google Sheet row as Deleted.{' '}
+              <strong className="text-red-700">This action cannot be undone.</strong>
+            </p>
+
+            <div className="mt-4 space-y-1.5 rounded-[12px] border border-[#e5e5e5] bg-[#f8f8f8] p-3.5 text-[12.5px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[#4a5b6d]">User ID</span>
+                <span className="font-mono font-bold text-black">{deleteUserTarget.user_id}</span>
+              </div>
+              {deleteUserTarget.email && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[#4a5b6d]">Email</span>
+                  <span className="font-semibold text-black">{deleteUserTarget.email}</span>
+                </div>
+              )}
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[#4a5b6d]">Access</span>
+                <span className="font-semibold text-black">
+                  {deleteUserTarget.special_access ? 'Special (Unlimited)' : 'Standard (1 Run)'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[#4a5b6d]">Runs Created</span>
+                <span className="font-bold text-black">{deleteUserTarget.runs_used}</span>
+              </div>
+            </div>
+
+            <label className="mt-4 flex cursor-pointer items-start gap-2.5 rounded-[10px] border border-red-200/80 bg-red-50/50 px-3.5 py-3 text-[12.5px] text-[#212121]">
+              <input
+                type="checkbox"
+                checked={deleteUserIncludeRuns}
+                onChange={(e) => setDeleteUserIncludeRuns(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-red-300 text-red-600 focus:ring-red-500"
+              />
+              <span>
+                <strong className="font-bold text-black">
+                  Also permanently delete this user&apos;s {deleteUserTarget.runs_used} owned run(s)
+                  &amp; reports
+                </strong>
+                <span className="mt-0.5 block text-[11.5px] text-[#4a5b6d]">
+                  Leave unchecked to keep existing dashboards archived in All Runs.
+                </span>
+              </span>
+            </label>
+
+            <div className="mt-5 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={Boolean(deletingTargetId)}
+                onClick={() => setDeleteUserTarget(null)}
+                className="rounded-[6px] border border-[#e5e5e5] px-4 py-2 text-[13px] font-semibold text-[#4a5b6d] hover:bg-[#f2f3f5] disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingTargetId === deleteUserTarget.user_id}
+                onClick={handleConfirmDeleteUser}
+                className="inline-flex items-center gap-1.5 rounded-[6px] bg-red-600 px-4 py-2 text-[13px] font-bold text-white hover:bg-red-700 disabled:opacity-60"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>
+                  {deletingTargetId === deleteUserTarget.user_id
+                    ? 'Deleting...'
+                    : 'Delete User Permanently'}
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       )}

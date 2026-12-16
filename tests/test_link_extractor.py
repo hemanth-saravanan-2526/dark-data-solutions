@@ -388,3 +388,185 @@ def test_pure_infinite_scroll_fallback_when_page_param_redirects():
     )
     assert out_empty.traversal_mode == "full_list"
     assert len(out_empty.full_catalog_items) == 4
+
+
+def test_multilingual_euro_price_and_path_pagination_captures_full_catalog():
+    """Verify Spanish integer Euro prices ('599 €'), 'productos' count, 'Siguiente', and /N/ paths work."""
+    from darkdata_scraper.config import DiscoverySettings
+    from darkdata_scraper.discovery.listing_crawler import crawl_and_sample_listing
+    from darkdata_scraper.discovery.page_fetcher import PageResponse
+
+    base_url = "https://www.tiendaejemplo.es/electrodomesticos/frigorificos-y-neveras/"
+
+    def _es_page(pnum: int) -> str:
+        cards = "".join(
+            f'<article><a href="/electrodomesticos/A{pnum}00{i}-frigo-nofrost-{i}/">'
+            f'<img src="f.jpg"/><h2>Frigorifico {pnum}-{i}</h2><span>{599 + i * 50} €</span></a></article>'
+            for i in range(1, 13)
+        )
+        next_link = (
+            f'<nav aria-label="Paginación"><a href="/electrodomesticos/frigorificos-y-neveras/{pnum + 1}/">Siguiente</a></nav>'
+            if pnum < 3
+            else ""
+        )
+        return (
+            "<html><body>"
+            "<h1>Frigoríficos y neveras</h1><span>36 productos</span>"
+            f"<main>{cards}{next_link}</main>"
+            "</body></html>"
+        )
+
+    fetches: list[str] = []
+
+    class _SpanishPathFetcher:
+        def fetch_page(self, url: str, expected_text: str | None = None) -> PageResponse:
+            fetches.append(url)
+            if url.endswith("/2/"):
+                return PageResponse(url=url, final_url=url, status_code=200, text=_es_page(2), ok=True)
+            if url.endswith("/3/"):
+                return PageResponse(url=url, final_url=url, status_code=200, text=_es_page(3), ok=True)
+            return PageResponse(url=url, final_url=url, status_code=404, text="", ok=False, error="404")
+
+    settings = DiscoverySettings(full_list_capture=True, infinite_scroll_enabled=False)
+    out = crawl_and_sample_listing(base_url, _es_page(1), _SpanishPathFetcher(), settings)
+
+    assert out.total_products_detected == 36
+    assert out.pages_fetched == 3
+    assert len(out.full_catalog_items) == 36
+    assert fetches == [
+        "https://www.tiendaejemplo.es/electrodomesticos/frigorificos-y-neveras/2/",
+        "https://www.tiendaejemplo.es/electrodomesticos/frigorificos-y-neveras/3/",
+    ]
+
+
+def test_category_scope_guard_blocks_navbar_sort_hijack_and_recommendation_carousel_loops():
+    """Verify Ulta-like navbar Best Sellers links, bogus ?p= links, and rec carousels never cause endless loops."""
+    from darkdata_scraper.config import DiscoverySettings
+    from darkdata_scraper.discovery.listing_crawler import crawl_and_sample_listing
+    from darkdata_scraper.discovery.page_fetcher import PageResponse
+    from darkdata_scraper.discovery.sort_resolver import resolve_sorted_url
+
+    base_url = "https://www.beautyretail.example.com/shop/tools-brushes/hair-styling-tools/flat-irons"
+
+    def _catalog_page(pnum: int) -> str:
+        # 5 real grid cards per page across pages 1..2 (10 products reported),
+        # plus navbar "Best Sellers", footer unrelated "?p=999", and rotating recommendations widget!
+        cards = "".join(
+            f'<article data-product-id="iron-{pnum}-{i}"><a href="/p/ceramic-flat-iron-{pnum}-{i}/pim-{pnum}0{i}">'
+            f'<img src="x.jpg"/><h2>Flat Iron {pnum}-{i}</h2><span>$99.00</span></a></article>'
+            for i in range(1, 6)
+        )
+        # Every page also injects brand-new "Recommended For You" items outside main catalog
+        rec_cards = "".join(
+            f'<article data-product-id="rec-{pnum}-{i}"><a href="/p/lip-gloss-rec-{pnum}-{i}/pim-9{pnum}{i}">'
+            f'<img src="r.jpg"/><h2>Lip Gloss {pnum}-{i}</h2><span>$18.00</span></a></article>'
+            for i in range(1, 4)
+        )
+        pager = (
+            f'<div class="pagination"><a href="{base_url}?page={pnum + 1}">Next</a></div>'
+            if pnum <= 20
+            else ""
+        )
+        return f"""
+        <html><body>
+          <header><nav><a href="/shop/best-sellers?sort=best">Best Sellers</a></nav></header>
+          <h1>Flat Irons</h1><span>10 results</span>
+          <main>
+            <div class="product-grid">{cards if pnum <= 2 else ""}</div>
+            <section class="recommendations-carousel">
+              <h2>You may also like</h2>
+              {rec_cards}
+            </section>
+            {pager}
+          </main>
+          <footer>
+            <a href="/promo/holiday-deals?p=999">Promo</a>
+            <a aria-label="Next" href="/shop/curling-irons?page=2">Off-category next</a>
+          </footer>
+        </body></html>
+        """
+
+    p1_html = _catalog_page(1)
+    settings = DiscoverySettings(full_list_capture=True, max_pages=150)
+
+    # 1. Sort resolver MUST NOT follow navbar link to /shop/best-sellers
+    sort_res = resolve_sorted_url(base_url, p1_html, settings)
+    assert sort_res.resolved_url == base_url
+    assert sort_res.sort_source == "default_order"
+
+    fetched_urls: list[str] = []
+
+    class _EndlessTrapFetcher:
+        def fetch_page(self, url: str, expected_text: str | None = None) -> PageResponse:
+            import re as _re
+            fetched_urls.append(url)
+            m = _re.search(r"[?&]page=(\d+)", url)
+            pnum = int(m.group(1)) if m else 1
+            return PageResponse(url=url, final_url=url, status_code=200, text=_catalog_page(pnum), ok=True)
+
+    out = crawl_and_sample_listing(base_url, p1_html, _EndlessTrapFetcher(), settings)
+
+    # Must stop right after page 2 + empty organic grid check on page 3 (must NEVER crawl 150 pages or scrape rec widgets!)
+    assert len(fetched_urls) <= 2
+    assert len(out.full_catalog_items) == 10
+    assert all("/p/ceramic-flat-iron-" in it.url for it in out.full_catalog_items)
+
+
+def test_total_count_ignores_smaller_filter_or_page1_jsonld_counts_and_fetches_page2():
+    """Smaller sidebar/JSON-LD counts must never clamp catalog target below Page-1 count or real total."""
+    from bs4 import BeautifulSoup
+    from darkdata_scraper.config import DiscoverySettings
+    from darkdata_scraper.discovery.listing_crawler import _extract_total_count, crawl_and_sample_listing
+    from darkdata_scraper.discovery.page_fetcher import PageResponse
+
+    base_url = "https://www.beautyretail.example.com/shop/tools-brushes/hair-styling-tools/flat-irons"
+
+    def _p1_with_traps(include_banner: bool = True) -> str:
+        cards = "".join(
+            f'<article data-product-id="iron-1-{i}"><a href="/p/ceramic-flat-iron-1-{i}/pim-10{i}">'
+            f'<img src="x.jpg"/><h2>Flat Iron 1-{i}</h2><span>$99.00</span></a></article>'
+            for i in range(1, 11)
+        )
+        banner = '<div id="product-listing-wrapper-resultslabel">20 results</div>' if include_banner else ""
+        return f"""
+        <html><head>
+          <script type="application/ld+json">{{"@type":"ItemList","numberOfItems":8}}</script>
+          <script type="application/ld+json">{{"@type":"ItemList","numberOfItems":10}}</script>
+        </head><body>
+          <aside class="filters"><span>5 results</span></aside>
+          <h1>Flat Irons</h1>
+          {banner}
+          <main>{cards}<a href="{base_url}?page=2">Next</a></main>
+        </body></html>
+        """
+
+    def _p2_html() -> str:
+        cards = "".join(
+            f'<article data-product-id="iron-2-{i}"><a href="/p/ceramic-flat-iron-2-{i}/pim-20{i}">'
+            f'<img src="x.jpg"/><h2>Flat Iron 2-{i}</h2><span>$119.00</span></a></article>'
+            for i in range(1, 11)
+        )
+        return f"<html><body><h1>Flat Irons</h1><main>{cards}</main></body></html>"
+
+    # Case 1: visible '20 results' beats JSON-LD page size (10) & sidebar/smaller count (5, 8)
+    p1_html = _p1_with_traps(include_banner=True)
+    assert _extract_total_count(BeautifulSoup(p1_html, "lxml"), min_count=10) == 20
+
+    class _TwoPageFetcher:
+        def fetch_page(self, url: str, expected_text: str | None = None) -> PageResponse:
+            if "page=2" in url:
+                return PageResponse(url=url, final_url=url, status_code=200, text=_p2_html(), ok=True)
+            return PageResponse(url=url, final_url=url, status_code=404, text="", ok=False, error="404")
+
+    settings = DiscoverySettings(full_list_capture=True, max_pages=10)
+    out = crawl_and_sample_listing(base_url, p1_html, _TwoPageFetcher(), settings)
+    assert out.total_products_detected == 20
+    assert out.pages_fetched == 2
+    assert len(out.full_catalog_items) == 20
+
+    # Case 2: JSON-LD only lists Page-1's 10 items with explicit Next link -> still fetches Page 2!
+    out_no_banner = crawl_and_sample_listing(
+        base_url, _p1_with_traps(include_banner=False), _TwoPageFetcher(), settings
+    )
+    assert out_no_banner.pages_fetched == 2
+    assert len(out_no_banner.full_catalog_items) == 20

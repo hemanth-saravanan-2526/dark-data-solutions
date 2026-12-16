@@ -1090,6 +1090,35 @@ class WebApp:
                         "sheet_error": sync_err,
                     },
                 )
+            if action == "delete":
+                delete_runs = bool(body.get("delete_runs", False))
+                existing_user = self.auth_store.get_user(target_uid)
+                if existing_user is None:
+                    return _json_response(HTTPStatus.NOT_FOUND, {"error": f"User not found: {target_uid}"})
+                if delete_runs:
+                    for owned_rid in self.auth_store.get_owned_run_ids(existing_user["user_id"]):
+                        self.job_manager.purge_run(owned_rid)
+                try:
+                    del_res = self.auth_store.delete_user(
+                        target_uid,
+                        delete_runs=delete_runs,
+                        runs_root=self.runs_root,
+                    )
+                except KeyError as exc:
+                    return _json_response(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                except ValueError as exc:
+                    return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                sheet_synced, sheet_error = self.sheets_sync.mark_user_deleted(
+                    del_res.get("sheet_row_index")
+                )
+                return _json_response(
+                    HTTPStatus.OK,
+                    {
+                        **del_res,
+                        "sheet_synced": sheet_synced,
+                        "sheet_error": sheet_error,
+                    },
+                )
 
         if path == "/api/admin/email/test":
             _, err = self._require_user(headers, admin_only=True)
@@ -1124,6 +1153,22 @@ class WebApp:
             except KeyError as exc:
                 return _json_response(HTTPStatus.NOT_FOUND, {"error": str(exc)})
             return _json_response(HTTPStatus.OK, stop_res)
+
+        if len(parts) == 5 and parts[0] == "api" and parts[1] == "admin" and parts[2] == "runs" and parts[4] == "delete":
+            _, err = self._require_user(headers, admin_only=True)
+            if err is not None:
+                return err
+            run_id = parts[3]
+            if not _RUN_ID_RE.match(run_id):
+                return _json_response(HTTPStatus.BAD_REQUEST, {"error": "Invalid run_id"})
+            self.job_manager.purge_run(run_id)
+            try:
+                del_res = self.auth_store.delete_run(run_id, self.runs_root)
+            except KeyError as exc:
+                return _json_response(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            except ValueError as exc:
+                return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return _json_response(HTTPStatus.OK, del_res)
 
         if len(parts) == 5 and parts[0] == "api" and parts[1] == "admin" and parts[2] == "delivery-queue" and parts[4] == "status":
             _, err = self._require_user(headers, admin_only=True)

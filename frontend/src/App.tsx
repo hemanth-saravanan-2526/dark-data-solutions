@@ -383,6 +383,7 @@ export const App: React.FC = () => {
                   onOpenDashboard={openDashboard}
                   onStartNewAnalysis={handleGoHome}
                   onAuthError={handleSessionExpired}
+                  onRunsChanged={refreshDashboards}
                 />
               </motion.div>
             )}

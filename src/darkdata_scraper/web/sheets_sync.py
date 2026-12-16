@@ -217,6 +217,17 @@ class GoogleSheetsSyncService:
         except Exception as exc:
             return False, str(exc)
 
+    def mark_user_deleted(self, row_index: int | None) -> tuple[bool, str | None]:
+        """Mark an existing Google Sheet row as Deleted so it is never re-imported."""
+        if not self.config.configured or row_index is None:
+            return False, None
+        try:
+            with self._sync_lock:
+                self.client.update_row(int(row_index), {"Provisioning Status": "Deleted"})
+            return True, None
+        except Exception as exc:
+            return False, str(exc)
+
     def sync_once(self) -> dict[str, Any]:
         """Run one bidirectional pass: push pending local changes, then pull & provision new form leads."""
         if not self.config.configured:
@@ -296,7 +307,14 @@ class GoogleSheetsSyncService:
 
                     if existing_uid or existing_pw:
                         continue
-                    if prov_status in {"ready", "synced", "duplicate", "duplicate - existing user", "provisioned"}:
+                    if prov_status in {
+                        "ready",
+                        "synced",
+                        "duplicate",
+                        "duplicate - existing user",
+                        "provisioned",
+                        "deleted",
+                    }:
                         continue
                     if not email and not website:
                         continue

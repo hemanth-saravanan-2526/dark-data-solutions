@@ -480,16 +480,18 @@ def verify_pdp_page_loads(
     if act_path_key == "/" or act_path_key == classifier.base_path or any(tok in act_path_key for tok in ("/search", "/not-found", "/404")):
         return False, "5e_page_load", f"Redirected off PDP to {act_parsed.path}", None, res
 
+    cand_norm = classifier.normalize_url(candidate.url) or candidate.url
     final_norm = classifier.normalize_url(final_url) or final_url
+    cand_url_pid = extract_product_id(cand_norm)
     final_pid = extract_product_id(final_norm)
-    cand_pid = candidate.product_id
-    # Guard against redirects to a completely different product ID (only when both are concrete IDs, not flat slugs)
+    # Guard against redirects to a completely different product ID (compare URL IDs when redirected).
     if (
-        re.search(r"\d", cand_pid)
+        final_norm != cand_norm
+        and re.search(r"\d", cand_url_pid)
         and re.search(r"\d", final_pid)
-        and final_pid.lower() != cand_pid.lower()
+        and final_pid.lower() != cand_url_pid.lower()
     ):
-        return False, "5e_page_load", f"Redirected to different product ID ({final_pid} != {cand_pid})", None, res
+        return False, "5e_page_load", f"Redirected to different product ID ({final_pid} != {cand_url_pid})", None, res
 
     page = parse_html_page(final_norm, res.html_content)
     head_title = (page.title or "").strip()
@@ -608,8 +610,12 @@ def select_eligible_25(
     verify_cache: dict[str, tuple[bool, str, str, ParsedPage | None, FetchResult | None]] = {}
 
     can_verify_live = pdp_verifier_client is not None and settings.enforce_page_load_check
+    consecutive_5e_failures = 0
+    aborted_5e = False
 
     for slot in slots:
+        if aborted_5e:
+            break
         if slot.segment == "Best seller" and n_unique > settings.sample_size:
             seg_start, seg_end = 1, max(1, cutoff_c)
         elif slot.segment == "Long tail" and n_unique > settings.sample_size and cutoff_c < n_unique:
@@ -721,7 +727,11 @@ def select_eligible_25(
                 raw_brand_final = cand.brand_raw
 
                 if can_verify_live and pdp_verifier_client is not None:
-                    if cand.url not in verify_cache:
+                    was_cached = cand.url in verify_cache
+                    if not was_cached:
+                        _emit(
+                            f"Verifying candidate PDP for slot #{slot.sample_index} (rank #{cand.rank})..."
+                        )
                         verify_cache[cand.url] = verify_pdp_page_loads(
                             cand,
                             category_url,
@@ -730,7 +740,9 @@ def select_eligible_25(
                             run_ctx.run_id,
                         )
                     ok_5e, rule_5e, reason_5e, parsed_page, fetch_res = verify_cache[cand.url]
-                    if not ok_5e:
+                    if ok_5e:
+                        consecutive_5e_failures = 0
+                    else:
                         skips.append(
                             SamplingSkipRecord(
                                 target_sample_index=slot.sample_index,
@@ -742,6 +754,14 @@ def select_eligible_25(
                                 reason=reason_5e,
                             )
                         )
+                        if not was_cached:
+                            consecutive_5e_failures += 1
+                            if consecutive_5e_failures >= 15 and len(sampled) == 0:
+                                _emit(
+                                    "Stopping live PDP verification after 15 consecutive page-load failures with 0 eligible products."
+                                )
+                                aborted_5e = True
+                                break
                         continue
 
                     if parsed_page is not None:
@@ -807,7 +827,7 @@ def select_eligible_25(
 
                 chosen = (cand, b_canon, s_key, pdp_type, relax_brand_cap, parsed_page, fetch_res)
                 break
-            if chosen is not None:
+            if chosen is not None or aborted_5e:
                 break
 
         if chosen is None:

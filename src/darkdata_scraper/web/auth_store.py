@@ -8,8 +8,10 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -23,6 +25,7 @@ DeliveryStatus = Literal["pending", "in_progress", "delivered"]
 _PBKDF2_ITERATIONS = 200_000
 _SESSION_TTL_DAYS = 7
 _READABLE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
+_SAFE_RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 def _utc_now() -> datetime:
@@ -789,6 +792,164 @@ class AuthStore:
                 (run_id, user_id),
             ).fetchone()
             return row is not None
+
+    def delete_run(self, run_id: str, runs_root: Path) -> dict[str, Any]:
+        """Permanently delete a run from SQLite, disk directory, and manual_followup_requests.jsonl."""
+        cleaned = (run_id or "").strip()
+        if not cleaned or not _SAFE_RUN_ID_RE.match(cleaned) or cleaned in {".", ".."}:
+            raise ValueError("Invalid run_id.")
+
+        root_resolved = runs_root.resolve()
+        target_dir = (runs_root / cleaned).resolve()
+        if target_dir.parent != root_resolved:
+            raise ValueError("Invalid run_id path.")
+
+        jsonl_path = runs_root / "manual_followup_requests.jsonl"
+
+        with self._lock:
+            ur_exists = (
+                self._conn.execute(
+                    "SELECT 1 FROM user_runs WHERE run_id = ? LIMIT 1", (cleaned,)
+                ).fetchone()
+                is not None
+            )
+            dq_exists = (
+                self._conn.execute(
+                    "SELECT 1 FROM delivery_queue WHERE run_id = ? LIMIT 1", (cleaned,)
+                ).fetchone()
+                is not None
+            )
+
+        dir_exists = target_dir.exists() and target_dir.is_dir()
+        jsonl_has = False
+        if jsonl_path.exists():
+            try:
+                for line in jsonl_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                    if not line.strip():
+                        continue
+                    try:
+                        entry = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(entry, dict) and str(entry.get("run_id") or "") == cleaned:
+                        jsonl_has = True
+                        break
+            except OSError:
+                pass
+
+        if not (ur_exists or dq_exists or dir_exists or jsonl_has):
+            raise KeyError(f"Run not found: {cleaned}")
+
+        with self._lock:
+            c1 = self._conn.execute("DELETE FROM user_runs WHERE run_id = ?", (cleaned,)).rowcount
+            c2 = self._conn.execute("DELETE FROM delivery_queue WHERE run_id = ?", (cleaned,)).rowcount
+            self._conn.commit()
+        deleted_from_db = (c1 + c2) > 0
+
+        deleted_from_disk = False
+        if dir_exists:
+            last_exc: Exception | None = None
+            for attempt in range(2):
+                try:
+                    shutil.rmtree(target_dir)
+                    deleted_from_disk = True
+                    last_exc = None
+                    break
+                except Exception as exc:
+                    last_exc = exc
+                    if attempt == 0:
+                        time.sleep(0.1)
+            if last_exc is not None:
+                shutil.rmtree(target_dir, ignore_errors=True)
+                deleted_from_disk = not target_dir.exists()
+
+        if jsonl_path.exists():
+            kept_lines: list[str] = []
+            for line in jsonl_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    kept_lines.append(line)
+                    continue
+                if isinstance(entry, dict) and str(entry.get("run_id") or "") == cleaned:
+                    continue
+                kept_lines.append(line)
+            new_content = ("\n".join(kept_lines) + "\n") if kept_lines else ""
+            tmp_path = jsonl_path.with_suffix(".jsonl.tmp")
+            tmp_path.write_text(new_content, encoding="utf-8")
+            tmp_path.replace(jsonl_path)
+
+        return {
+            "ok": True,
+            "run_id": cleaned,
+            "deleted_from_db": deleted_from_db,
+            "deleted_from_disk": deleted_from_disk,
+        }
+
+    def delete_user(
+        self,
+        user_id: str,
+        *,
+        delete_runs: bool = False,
+        runs_root: Path | None = None,
+    ) -> dict[str, Any]:
+        """Permanently delete a non-admin user, revoke sessions, and optionally delete owned runs."""
+        uid_lower = (user_id or "").strip().lower()
+        if not uid_lower:
+            raise ValueError("Invalid user_id.")
+
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM users WHERE user_id_lower = ? LIMIT 1",
+                (uid_lower,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"User not found: {user_id}")
+            if row["role"] == "admin" or uid_lower == "admin":
+                raise ValueError("Cannot delete the admin account.")
+
+            canonical_uid = str(row["user_id"])
+            email = str(row["email"] or "")
+            sheet_row_index = row["sheet_row_index"]
+            owned_rows = self._conn.execute(
+                "SELECT run_id FROM user_runs WHERE owner_user_id = ?",
+                (canonical_uid,),
+            ).fetchall()
+            owned_run_ids = [str(r["run_id"]) for r in owned_rows]
+
+            self._conn.execute("DELETE FROM sessions WHERE user_id = ?", (canonical_uid,))
+            if not delete_runs:
+                archived_owner = f"deleted:{canonical_uid}"
+                self._conn.execute(
+                    "UPDATE user_runs SET owner_user_id = ? WHERE owner_user_id = ?",
+                    (archived_owner, canonical_uid),
+                )
+                self._conn.execute(
+                    "UPDATE delivery_queue SET owner_user_id = ? WHERE owner_user_id = ?",
+                    (archived_owner, canonical_uid),
+                )
+            self._conn.execute("DELETE FROM users WHERE user_id_lower = ?", (uid_lower,))
+            self._conn.commit()
+
+        deleted_runs_count = 0
+        if delete_runs and runs_root is not None:
+            for rid in owned_run_ids:
+                try:
+                    self.delete_run(rid, runs_root)
+                    deleted_runs_count += 1
+                except KeyError:
+                    pass
+
+        return {
+            "ok": True,
+            "user_id": canonical_uid,
+            "email": email,
+            "sheet_row_index": sheet_row_index,
+            "owned_run_ids": owned_run_ids,
+            "deleted_runs_count": deleted_runs_count,
+        }
 
     def list_users(self) -> list[dict[str, Any]]:
         with self._lock:
