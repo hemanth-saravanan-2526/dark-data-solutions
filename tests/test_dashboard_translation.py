@@ -187,41 +187,32 @@ def test_translate_dashboard_preserves_keys_caches_and_invalidates_on_approvals(
     ds = _make_spanish_dataset(run_id=run_id)
     run_ctx.dashboard_data_path.write_text(ds.model_dump_json(indent=2, by_alias=True), encoding="utf-8")
 
-    # Mock LLM translation call
+    # Mock only Phase2LLMClient.complete_json so real Phase2LLMClient.__init__ is exercised
+    from darkdata_scraper.phase2.llm_client import Phase2LLMClient
+
     llm_calls = 0
 
-    class _FakeLLMClient:
-        config = LLMConfig(api_key="test-key", model="gpt-6-luna")
-
-        def call_json(self, system_prompt, user_payload, **kwargs):
-            nonlocal llm_calls
-            llm_calls += 1
-            strings = user_payload["strings"]
-            translated = {}
-            for sid, src in strings.items():
-                translated[sid] = (
-                    src.replace("Frigoríficos y neveras", "Refrigerators & Freezers")
-                    .replace("Ancho del frigorífico (cm)", "Fridge width (cm)")
-                    .replace("Capacidad útil total (litros)", "Total usable capacity (liters)")
-                    .replace("Menos de 60 cm", "Under 60 cm")
-                    .replace("Frigorífico combi Bosch Total No Frost", "Bosch Total No Frost Combi Fridge")
-                    .replace("Confirmar banda de capacidad exacta", "Confirm exact capacity band")
-                )
-                if translated[sid] == src:
-                    translated[sid] = f"EN: {src}"
-            return {"translations": translated}
+    def _fake_complete_json(self, system_prompt, user_payload, **kwargs):
+        nonlocal llm_calls
+        assert self.cost_tracker is not None
+        llm_calls += 1
+        strings = user_payload["strings"]
+        translated = {}
+        for sid, src in strings.items():
+            translated[sid] = (
+                src.replace("Frigoríficos y neveras", "Refrigerators & Freezers")
+                .replace("Ancho del frigorífico (cm)", "Fridge width (cm)")
+                .replace("Capacidad útil total (litros)", "Total usable capacity (liters)")
+                .replace("Menos de 60 cm", "Under 60 cm")
+                .replace("Frigorífico combi Bosch Total No Frost", "Bosch Total No Frost Combi Fridge")
+                .replace("Confirmar banda de capacidad exacta", "Confirm exact capacity band")
+            )
+            if translated[sid] == src:
+                translated[sid] = f"EN: {src}"
+        return {"translations": translated}
 
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(
-        "darkdata_scraper.phase2.translator.Phase2LLMClient",
-        lambda cfg, tracker=None: _FakeLLMClient(),
-    )
-
-    # Mock call_phase2_json to invoke client.call_json cleanly
-    monkeypatch.setattr(
-        "darkdata_scraper.phase2.translator.call_phase2_json",
-        lambda client, sys_p, user_p, **kw: client.call_json(sys_p, user_p, **kw),
-    )
+    monkeypatch.setattr(Phase2LLMClient, "complete_json", _fake_complete_json)
 
     app = WebApp(runs_root=runs_root, require_auth=False)
 

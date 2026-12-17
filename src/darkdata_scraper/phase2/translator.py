@@ -413,7 +413,7 @@ def load_or_create_english_translation(
         raise RuntimeError("LLM API key is not configured for dashboard translation.")
 
     tracker = cost_tracker or RunCostTracker(run_ctx)
-    llm_client = Phase2LLMClient(cfg, tracker=tracker)
+    llm_client = Phase2LLMClient(cfg, cost_tracker=tracker)
     translated = translate_dashboard_dataset_to_english(dataset, llm_client, on_event=on_event)
 
     tmp_path = run_ctx.dashboard_data_en_path.with_suffix(".json.tmp")
