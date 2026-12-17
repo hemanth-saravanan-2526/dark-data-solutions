@@ -22,6 +22,15 @@ export const BrandApprovalTab: React.FC<BrandApprovalTabProps> = ({
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
 
+  const attrLabelByName = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const a of [...dataset.schema.decision_attrs, ...dataset.schema.filter_attrs]) {
+      map.set(a.name, a.label || a.name);
+      map.set(a.name.toLowerCase(), a.label || a.name);
+    }
+    return map;
+  }, [dataset.schema]);
+
   const schemaAllowedMap = useMemo(() => {
     const map: Record<string, string[]> = {};
     for (const a of [...dataset.schema.decision_attrs, ...dataset.schema.filter_attrs]) {
@@ -137,7 +146,7 @@ export const BrandApprovalTab: React.FC<BrandApprovalTabProps> = ({
                     : 'border border-[#e5e5e5] bg-white text-[#4a5b6d] hover:text-black'
                 }`}
               >
-                {attr} ({cnt})
+                {attrLabelByName.get(attr) || attrLabelByName.get(attr.toLowerCase()) || attr} ({cnt})
               </button>
             );
           })}
@@ -235,8 +244,12 @@ export const BrandApprovalTab: React.FC<BrandApprovalTabProps> = ({
                       </h4>
                       <p className="mt-0.5 text-[12px] text-[#4a5b6d]">
                         Attribute needed:{' '}
-                        <strong className="text-[#d36500]">{item.attribute}</strong> ·{' '}
-                        {item.reason}
+                        <strong className="text-[#d36500]">
+                          {attrLabelByName.get(item.attribute) ||
+                            attrLabelByName.get(item.attribute.toLowerCase()) ||
+                            item.attribute}
+                        </strong>{' '}
+                        · {item.reason}
                       </p>
                     </div>
                   </div>

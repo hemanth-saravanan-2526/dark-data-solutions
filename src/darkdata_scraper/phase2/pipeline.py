@@ -42,6 +42,10 @@ from darkdata_scraper.phase2.models import (
 from darkdata_scraper.phase2.product_auditor import audit_and_enrich_products
 from darkdata_scraper.phase2.schema_discoverer import discover_category_schema
 from darkdata_scraper.phase2.search_simulator import generate_and_run_search_audit
+from darkdata_scraper.phase2.translator import (
+    detect_dataset_language,
+    translate_dashboard_dataset_to_english,
+)
 from darkdata_scraper.phase2.workbook_exporter import export_brand_approval_csv, export_phase2_workbooks
 
 _FINDINGS_SYSTEM_PROMPT = """You are writing the Executive Key Findings bullets for an e-commerce Dark Data Solution report.
@@ -342,6 +346,8 @@ def run_phase2_analysis(
             total_catalog_products=total_catalog,
             currency_code=schema.currency_code,
             currency_symbol=schema.currency_symbol,
+            detected_language=schema.detected_language,
+            detected_language_name=schema.detected_language_name,
             search_mode=actual_search_mode,  # type: ignore[arg-type]
             model_used=model_label,
             generated_at=datetime.now(timezone.utc).isoformat(),
@@ -359,12 +365,33 @@ def run_phase2_analysis(
             competitor_benchmark=competitor_benchmark,
         )
 
+        # Auto pre-translate non-English dashboards to English (cached for instant UI & offline HTML toggle)
+        en_dataset: DashboardDataset | None = None
+        lang_code, lang_name = detect_dataset_language(dataset.model_dump(by_alias=True))
+        if lang_code != "en":
+            if not dataset.meta.detected_language:
+                dataset.meta.detected_language = lang_code
+                dataset.meta.detected_language_name = lang_name
+            if effective_search_mode != "simulated" and cfg.configured:
+                try:
+                    _emit(f"Pre-translating {lang_name} dashboard to English via {bulk_model}...")
+                    en_dataset = translate_dashboard_dataset_to_english(
+                        dataset, llm_client, on_event=_emit
+                    )
+                    dataset.meta.has_english_translation = True
+                    run_ctx.dashboard_data_en_path.write_text(
+                        en_dataset.model_dump_json(indent=2, by_alias=True),
+                        encoding="utf-8",
+                    )
+                except Exception as trans_exc:
+                    _emit(f"English pre-translation skipped safely: {trans_exc}")
+
         # Step 5: Persist dashboard_data.json, standalone White & Orange HTML, CSV, and 4 Workbooks
         run_ctx.dashboard_data_path.write_text(
             dataset.model_dump_json(indent=2, by_alias=True),
             encoding="utf-8",
         )
-        render_dashboard_html(dataset, run_ctx.dashboard_html_path)
+        render_dashboard_html(dataset, run_ctx.dashboard_html_path, en_dataset=en_dataset)
         if effective_generate_workbooks:
             _emit("Exporting 4 formula-driven Excel workbooks + brand approval CSV...")
             export_phase2_workbooks(run_ctx, dataset)

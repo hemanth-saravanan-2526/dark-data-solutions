@@ -174,6 +174,12 @@ def apply_brand_approvals(
             dataset.queries,
         )
         dataset.meta.generated_at = now_iso
+        dataset.meta.has_english_translation = False
+        if run_ctx.dashboard_data_en_path.exists():
+            try:
+                run_ctx.dashboard_data_en_path.unlink()
+            except OSError:
+                pass
 
         tmp_path = run_ctx.dashboard_data_path.with_suffix(".json.tmp")
         tmp_path.write_text(

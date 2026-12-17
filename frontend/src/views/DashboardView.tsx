@@ -1,14 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  AlertCircle,
   BarChart3,
   CheckCircle2,
   ExternalLink,
+  Languages,
   Layers,
   LayoutDashboard,
+  Loader2,
   Search,
   ShieldCheck,
 } from 'lucide-react';
+import { fetchDashboardTranslation } from '../api';
 import type { ApprovalUpdatePayload, DashboardDataset } from '../types';
 import { RetailerLogo } from '../components/RetailerLogo';
 import { formatSearchModeLabel } from '../components/dashboard/dashboardHelpers';
@@ -25,6 +29,7 @@ interface DashboardViewProps {
   onApplyApprovals: (updates: ApprovalUpdatePayload[]) => Promise<void>;
   savingApprovals: boolean;
   toastMessage: string | null;
+  initialEnglishDataset?: DashboardDataset | null;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -32,19 +37,72 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onApplyApprovals,
   savingApprovals,
   toastMessage,
+  initialEnglishDataset = null,
 }) => {
   const [activeTab, setActiveTab] = useState<TabId>('summary');
   const [selectedProductN, setSelectedProductN] = useState<number>(
     dataset.products[0]?.n ?? 1
   );
   const [focusedQueryId, setFocusedQueryId] = useState<string | null>(null);
-  const { meta } = dataset;
+  const [viewEnglish, setViewEnglish] = useState<boolean>(false);
+  const [englishDataset, setEnglishDataset] = useState<DashboardDataset | null>(
+    initialEnglishDataset
+  );
+  const [translating, setTranslating] = useState<boolean>(false);
+  const [translateError, setTranslateError] = useState<string | null>(null);
 
   useEffect(() => {
     setActiveTab('summary');
     setSelectedProductN(dataset.products[0]?.n ?? 1);
     setFocusedQueryId(null);
-  }, [meta.run_id]);
+    setViewEnglish(false);
+    setEnglishDataset(initialEnglishDataset);
+    setTranslateError(null);
+  }, [dataset.meta.run_id, initialEnglishDataset]);
+
+  // Clear cached translation in UI if approvals updated the base dataset
+  useEffect(() => {
+    if (!dataset.meta.has_english_translation && !initialEnglishDataset) {
+      setViewEnglish(false);
+      setEnglishDataset(null);
+    }
+  }, [dataset.approvals_history?.length, dataset.meta.has_english_translation, initialEnglishDataset]);
+
+  const activeDataset = viewEnglish && englishDataset ? englishDataset : dataset;
+  const { meta } = activeDataset;
+  const detectedLangCode = (dataset.meta.detected_language || 'en').trim().toLowerCase();
+  const isNonEnglish = detectedLangCode !== '' && detectedLangCode !== 'en';
+  const detectedLangName =
+    dataset.meta.detected_language_name || detectedLangCode.toUpperCase();
+
+  const handleToggleTranslate = async () => {
+    if (translating) return;
+    setTranslateError(null);
+    if (viewEnglish) {
+      setViewEnglish(false);
+      return;
+    }
+    if (englishDataset) {
+      setViewEnglish(true);
+      return;
+    }
+    if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') {
+      setTranslateError('English translation is unavailable in offline preview for this report.');
+      return;
+    }
+    setTranslating(true);
+    try {
+      const translated = await fetchDashboardTranslation(dataset.meta.run_id);
+      setEnglishDataset(translated);
+      setViewEnglish(true);
+    } catch (err) {
+      setTranslateError(
+        err instanceof Error ? err.message : 'Could not translate this dashboard right now.'
+      );
+    } finally {
+      setTranslating(false);
+    }
+  };
 
   const logoSrc =
     meta.retailer_logo_url || `./api/runs/${encodeURIComponent(meta.run_id)}/logo`;
@@ -75,7 +133,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       id: 'approvals',
       label: 'Review',
       icon: ShieldCheck,
-      badge: dataset.brand_approval_queue.length,
+      badge: activeDataset.brand_approval_queue.length,
     },
   ];
 
@@ -92,16 +150,50 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               size="lg"
             />
             <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="rounded-[3px] bg-[#2b3036] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
-                  {meta.domain}
-                </span>
-                <span className="rounded-[3px] border border-[#e5e5e5] bg-[#f8f8f8] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#4a5b6d]">
-                  Category: {meta.category_name}
-                </span>
-                <span className="rounded-[3px] border border-[#d36500]/30 bg-[#fff7f2] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#d36500]">
-                  {formatSearchModeLabel(meta.search_mode)}
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-[3px] bg-[#2b3036] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
+                    {meta.domain}
+                  </span>
+                  <span className="rounded-[3px] border border-[#e5e5e5] bg-[#f8f8f8] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#4a5b6d]">
+                    Category: {meta.category_name}
+                  </span>
+                  <span className="rounded-[3px] border border-[#d36500]/30 bg-[#fff7f2] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#d36500]">
+                    {formatSearchModeLabel(meta.search_mode)}
+                  </span>
+                </div>
+
+                {isNonEnglish && (
+                  <button
+                    type="button"
+                    disabled={translating}
+                    onClick={handleToggleTranslate}
+                    aria-pressed={viewEnglish}
+                    title={
+                      viewEnglish
+                        ? `Showing English translation (switch back to ${detectedLangName})`
+                        : `Translate ${detectedLangName} catalog insights to English`
+                    }
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-[7px] px-3 py-1.5 text-[12px] font-bold transition-all disabled:opacity-60 ${
+                      viewEnglish
+                        ? 'border border-[#ff7a00] bg-[#fff7f2] text-[#d36500] shadow-xs'
+                        : 'border border-[#d4d4d4] bg-white text-[#212121] hover:border-[#ff7a00] hover:text-[#d36500]'
+                    }`}
+                  >
+                    {translating ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#ff7a00]" />
+                    ) : (
+                      <Languages className="h-3.5 w-3.5 text-[#ff7a00]" />
+                    )}
+                    <span>
+                      {translating
+                        ? 'Translating to English...'
+                        : viewEnglish
+                          ? `English · Show ${detectedLangName}`
+                          : 'Translate to English'}
+                    </span>
+                  </button>
+                )}
               </div>
 
               {/* Main Title: WEBSITE NAME */}
@@ -178,6 +270,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </section>
 
+      {/* Translation Error Notice */}
+      {translateError && (
+        <div className="mx-auto mt-4 max-w-[1280px] px-4 sm:px-6 lg:px-8">
+          <div className="flex items-center gap-2 rounded-[10px] border border-red-200 bg-red-50 px-4 py-2.5 text-[12.5px] font-medium text-red-700">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{translateError}</span>
+          </div>
+        </div>
+      )}
+
       {/* Real-time Approval Toast Banner */}
       <AnimatePresence>
         {toastMessage && (
@@ -205,13 +307,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             exit={{ opacity: 0, y: -4 }}
             transition={{ duration: 0.18 }}
           >
-            {activeTab === 'summary' && <ExecutiveSummaryTab dataset={dataset} />}
+            {activeTab === 'summary' && <ExecutiveSummaryTab dataset={activeDataset} />}
             {activeTab === 'coverage' && (
-              <DataCoverageTab dataset={dataset} onOpenProduct={handleOpenProduct} />
+              <DataCoverageTab dataset={activeDataset} onOpenProduct={handleOpenProduct} />
             )}
             {activeTab === 'search' && (
               <SearchDiscoveryTab
-                dataset={dataset}
+                dataset={activeDataset}
                 onOpenProduct={handleOpenProduct}
                 focusedQueryId={focusedQueryId}
                 onClearFocusedQuery={() => setFocusedQueryId(null)}
@@ -219,7 +321,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             )}
             {activeTab === 'products' && (
               <ProductDetailTab
-                dataset={dataset}
+                dataset={activeDataset}
                 selectedProductN={selectedProductN}
                 onSelectProduct={setSelectedProductN}
                 onOpenQuery={handleOpenQuery}
@@ -227,7 +329,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             )}
             {activeTab === 'approvals' && (
               <BrandApprovalTab
-                dataset={dataset}
+                dataset={activeDataset}
                 onApplyApprovals={onApplyApprovals}
                 saving={savingApprovals}
               />

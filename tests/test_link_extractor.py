@@ -570,3 +570,67 @@ def test_total_count_ignores_smaller_filter_or_page1_jsonld_counts_and_fetches_p
     )
     assert out_no_banner.pages_fetched == 2
     assert len(out_no_banner.full_catalog_items) == 20
+
+
+def test_parallel_hidden_path_probe_and_wave_concurrent_crawl_with_embedded_total_pages():
+    """Verify dataLayer total_pages extraction, Tier-1 parallel /2/ probe, and 4-wide ordered wave crawl."""
+    import threading
+    from bs4 import BeautifulSoup
+    from darkdata_scraper.config import DiscoverySettings
+    from darkdata_scraper.discovery.listing_crawler import _extract_total_pages, crawl_and_sample_listing
+    from darkdata_scraper.discovery.page_fetcher import PageResponse
+
+    base_url = "https://www.tiendaejemplo.es/electrodomesticos/frigorificos-y-neveras/"
+    total_pages_real = 10
+    per_page = 6  # 60 total products
+
+    def _no_pager_html(pnum: int) -> str:
+        cards = "".join(
+            f'<article><a href="/electrodomesticos/A{pnum}00{i}-frigo-{pnum}-{i}/">'
+            f'<img src="f.jpg"/><h2>Frigorifico {pnum}-{i}</h2><span>{600 + i * 20} €</span></a></article>'
+            for i in range(1, per_page + 1)
+        )
+        return (
+            "<html><head>"
+            f'<script>dataLayer = [{{"plp":{{"total_pages":{total_pages_real},"total_products":{total_pages_real * per_page}}}}}];</script>'
+            "</head><body>"
+            f"<h1>Frigoríficos</h1><span>({total_pages_real * per_page} productos)</span>"
+            f"<main>{cards}</main></body></html>"
+        )
+
+    assert _extract_total_pages(BeautifulSoup(_no_pager_html(1), "lxml")) == total_pages_real
+
+    lock = threading.Lock()
+    fetched: list[str] = []
+
+    class _ConcurrentPathFetcher:
+        def fetch_page(self, url: str, expected_text: str | None = None) -> PageResponse:
+            with lock:
+                fetched.append(url)
+            if "?" in url:
+                return PageResponse(url=url, final_url=base_url, status_code=200, text=_no_pager_html(1), ok=True)
+            m = re.search(r"/(\d+)/?$", url)
+            if not m:
+                return PageResponse(url=url, final_url=url, status_code=404, text="", ok=False, error="404")
+            pnum = int(m.group(1))
+            if 2 <= pnum <= total_pages_real:
+                return PageResponse(url=url, final_url=url, status_code=200, text=_no_pager_html(pnum), ok=True)
+            return PageResponse(url=url, final_url=url, status_code=404, text="", ok=False, error="404")
+
+    import re
+    settings = DiscoverySettings(
+        full_list_capture=True,
+        infinite_scroll_enabled=False,
+        listing_crawl_concurrency=4,
+    )
+    out = crawl_and_sample_listing(base_url, _no_pager_html(1), _ConcurrentPathFetcher(), settings)
+
+    assert out.total_products_detected == 60
+    assert out.pages_fetched == 10
+    assert len(out.full_catalog_items) == 60
+    # Strict ascending page & rank ordering preserved even under 4-wide wave fetches!
+    pages_in_order = [it.listing_page for it in out.full_catalog_items]
+    assert pages_in_order == sorted(pages_in_order)
+    # Tier-1 parallel probe only touched ?page=2 and /2/, never ?p=2 or ?currentPage=2!
+    assert f"{base_url}?p=2" not in fetched
+    assert f"{base_url}?currentPage=2" not in fetched

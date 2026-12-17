@@ -105,6 +105,16 @@ export async function fetchDashboardData(runId: string): Promise<DashboardDatase
   return handleJson<DashboardDataset>(res);
 }
 
+export async function fetchDashboardTranslation(runId: string): Promise<DashboardDataset> {
+  const res = await fetch(`./api/runs/${encodeURIComponent(runId)}/translate`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  return handleJson<DashboardDataset>(res);
+}
+
 export async function startUrlAnalysis(url: string): Promise<ScrapeJobState> {
   const res = await fetch('./api/analyze-url', {
     method: 'POST',

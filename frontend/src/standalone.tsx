@@ -10,6 +10,7 @@ import './index.css';
 declare global {
   interface Window {
     DASHBOARD_DATA?: DashboardDataset;
+    DASHBOARD_DATA_EN?: DashboardDataset | null;
     __MOBIUS_LOGO_DATA_URI__?: string;
   }
 }
@@ -232,6 +233,7 @@ const StandaloneDashboardApp: React.FC = () => {
           onApplyApprovals={handleApplyApprovals}
           savingApprovals={savingApprovals}
           toastMessage={toastMessage}
+          initialEnglishDataset={window.DASHBOARD_DATA_EN ?? null}
         />
       </div>
       <Footer logoSrc={mobiusLogo} />

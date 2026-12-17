@@ -5,6 +5,7 @@ pipeline:
   search_audit_mode: live
   pdp_count: 25
   max_pages: 150
+  listing_crawl_concurrency: 4
   concurrency: 2
   base_rules_pack: default_pdp_rules.yaml
   always_synthesize_rules: true

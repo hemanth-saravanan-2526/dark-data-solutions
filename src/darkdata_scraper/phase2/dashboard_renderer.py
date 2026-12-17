@@ -55,7 +55,12 @@ def _find_retailer_logo_file(run_dir: Path) -> Path | None:
     return None
 
 
-def render_dashboard_html(dataset: DashboardDataset, output_path: Path) -> Path:
+def render_dashboard_html(
+    dataset: DashboardDataset,
+    output_path: Path,
+    *,
+    en_dataset: DashboardDataset | None = None,
+) -> Path:
     """Inject validated DashboardDataset JSON and assets into the self-contained React bundle."""
     if not STANDALONE_JS_PATH.exists() or not STANDALONE_CSS_PATH.exists():
         raise FileNotFoundError(
@@ -72,6 +77,25 @@ def render_dashboard_html(dataset: DashboardDataset, output_path: Path) -> Path:
 
     # Escape "</" sequences so embedded HTML/text inside JSON/JS cannot terminate script/style tags early
     safe_json = json.dumps(payload_dict, ensure_ascii=False).replace("</", "<\\/")
+
+    resolved_en = en_dataset
+    if resolved_en is None:
+        sibling_en = output_path.parent / "dashboard_data_en.json"
+        if sibling_en.exists():
+            try:
+                resolved_en = DashboardDataset.model_validate_json(sibling_en.read_text(encoding="utf-8"))
+            except Exception:
+                resolved_en = None
+    if resolved_en is not None:
+        en_dict = resolved_en.model_dump(by_alias=True)
+        if retailer_logo_file is not None and isinstance(en_dict.get("meta"), dict):
+            retailer_uri = _file_to_data_uri(retailer_logo_file)
+            if retailer_uri:
+                en_dict["meta"]["retailer_logo_url"] = retailer_uri
+        safe_en_json = json.dumps(en_dict, ensure_ascii=False).replace("</", "<\\/")
+    else:
+        safe_en_json = "null"
+
     mobius_uri = _find_mobius_logo_data_uri() or ""
     mobius_uri_json = json.dumps(mobius_uri, ensure_ascii=False).replace("</", "<\\/")
 
@@ -108,6 +132,7 @@ def render_dashboard_html(dataset: DashboardDataset, output_path: Path) -> Path:
     <script>
       const DASHBOARD_DATA = {safe_json};
       window.DASHBOARD_DATA = DASHBOARD_DATA;
+      window.DASHBOARD_DATA_EN = {safe_en_json};
       window.__MOBIUS_LOGO_DATA_URI__ = {mobius_uri_json};
     </script>
     <script>

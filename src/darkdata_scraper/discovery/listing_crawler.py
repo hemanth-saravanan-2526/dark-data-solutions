@@ -7,6 +7,7 @@ import math
 import re
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Callable
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
@@ -53,6 +54,10 @@ _PAGE_OF_PATTERNS = [
     re.compile(r"\bpage\s+\d+\s+of\s+([\d,]+)\b", re.I),
     re.compile(r"\b\d+\s*/\s*([\d,]+)\b"),
 ]
+_JSON_TOTAL_PAGES_RE = re.compile(
+    r'"(?:total_pages|totalPages|numPages|pageCount|lastPage)"\s*:\s*(\d+)',
+    re.I,
+)
 UrlSignature = tuple[tuple[str, str | None], ...]
 _SEGMENT_DIGITS_RE = re.compile(r"^\d+$")
 _SEGMENT_HTML_RE = re.compile(r"\.html?$", re.I)
@@ -408,7 +413,7 @@ def _extract_visible_page_size(soup: BeautifulSoup) -> int | None:
 
 
 def _extract_total_pages(soup: BeautifulSoup) -> int | None:
-    """Detect total page count from 'Page 1 of N' pagination banners or page links."""
+    """Detect total page count from 'Page 1 of N' pagination banners or embedded JSON metadata."""
     containers = soup.select(
         "[data-testid*='pagination' i], nav[aria-label*='pagination' i], .pagination"
     )
@@ -424,6 +429,18 @@ def _extract_total_pages(soup: BeautifulSoup) -> int | None:
                 val = int(m.group(1).replace(",", ""))
                 if val > 1:
                     return val
+
+    for script in soup.find_all("script"):
+        raw = script.string or ""
+        if not raw:
+            continue
+        for m in _JSON_TOTAL_PAGES_RE.finditer(raw):
+            try:
+                val = int(m.group(1))
+            except ValueError:
+                continue
+            if 1 < val <= 5000:
+                return val
     return None
 
 
@@ -1432,29 +1449,37 @@ def crawl_and_sample_listing(
     )
     start_page_num = 2
     used_infinite_scroll = False
+    crawl_concurrency = max(1, min(8, int(getattr(settings, "listing_crawl_concurrency", 4))))
 
-    def _fetch_page_with_retry(page_url: str, page_idx: int):
+    def _fetch_page_with_retry_collect(page_url: str, page_idx: int) -> tuple[Any, list[str]]:
         retries = max(0, int(settings.page_fetch_retries))
         backoff = max(0.0, float(settings.page_retry_backoff_seconds))
+        retry_msgs: list[str] = []
         last_resp = None
         for attempt in range(retries + 1):
             last_resp = fetcher.fetch_page(page_url)
             if last_resp.ok:
-                return last_resp
+                return last_resp, retry_msgs
             if last_resp.status_code in {404, 410}:
-                return last_resp
+                return last_resp, retry_msgs
             if attempt < retries:
                 delay = backoff * (attempt + 1)
-                _emit(
+                retry_msgs.append(
                     f"Transient failure on listing page {page_idx} ({last_resp.error or last_resp.status_code}); "
                     f"retrying ({attempt + 1}/{retries})..."
                 )
                 if delay > 0:
                     time.sleep(delay)
-        return last_resp
+        return last_resp, retry_msgs
+
+    def _fetch_page_with_retry(page_url: str, page_idx: int):
+        resp, retry_msgs = _fetch_page_with_retry_collect(page_url, page_idx)
+        for msg in retry_msgs:
+            _emit(msg)
+        return resp
 
     # Strictly fallback-only: when Page 1 has no explicit Next link or ?page=/path param,
-    # probe hidden URL pagination (?page=2, ?p=2, /2/, /page/2) before falling back to infinite scroll.
+    # probe hidden URL pagination (?page=2, /2/, ?p=2, ?currentPage=2, /page/2) before falling back to infinite scroll.
     has_explicit_next = _find_next_page_url(p1_soup, current_url, base_url=sorted_url) is not None
     should_probe_hidden_pagination = (
         not has_explicit_next
@@ -1464,24 +1489,29 @@ def crawl_and_sample_listing(
     )
     if should_probe_hidden_pagination:
         sorted_path = urlparse(sorted_url).path.rstrip("/")
-        for candidate_spec in _HIDDEN_PAGE_PARAMS:
-            probe_url = _build_page_url(sorted_url, candidate_spec, 2)
-            if probe_url in visited_page_urls:
-                continue
-            visited_page_urls.add(probe_url)
-            probe_resp = fetcher.fetch_page(probe_url)
+        probe_tiers: list[tuple[str, ...]] = [
+            ("page", "__path__/numeric"),
+            ("p", "currentPage", "__path__/page"),
+        ]
+        if crawl_concurrency <= 1 or isinstance(fetcher, MockFixtureFetcher):
+            probe_tiers = [tuple(_HIDDEN_PAGE_PARAMS)]
+
+        def _accept_probe(
+            candidate_spec: str, probe_url: str, probe_resp: Any
+        ) -> bool:
+            nonlocal active_page_spec, pages_fetched, current_url, current_soup, start_page_num
             if not probe_resp.ok:
-                continue
+                return False
             probe_final = probe_resp.final_url or probe_url
             if not _is_same_category_pagination_url(probe_final, sorted_url):
-                continue
+                return False
             final_parsed = urlparse(probe_final)
             final_qs = parse_qs(final_parsed.query)
             if candidate_spec.startswith("__path__/"):
                 if final_parsed.path.rstrip("/") == sorted_path:
-                    continue
+                    return False
             elif final_parsed.path.rstrip("/") == sorted_path and candidate_spec not in final_qs:
-                continue
+                return False
             probe_items, probe_soup = _extract_page_items(
                 probe_resp.text,
                 probe_final,
@@ -1493,14 +1523,14 @@ def crawl_and_sample_listing(
                 sponsored_out=sponsored_raw,
             )
             if not probe_items:
-                continue
+                return False
             overlap_ratio = (
                 len({it.url for it in probe_items} & p1_url_set) / len(probe_items)
                 if p1_url_set
                 else 0.0
             )
             if overlap_ratio >= 0.80:
-                continue
+                return False
 
             active_page_spec = candidate_spec
             pages_fetched += 1
@@ -1515,7 +1545,33 @@ def crawl_and_sample_listing(
             start_page_num = 3
             label = probe_url if candidate_spec.startswith("__path__/") else f"?{candidate_spec}=2"
             _emit(f"Detected hidden URL pagination ({label} yielded {len(probe_items)} items)")
-            break
+            return True
+
+        for tier in probe_tiers:
+            tier_candidates: list[tuple[str, str]] = []
+            for candidate_spec in tier:
+                if candidate_spec not in _HIDDEN_PAGE_PARAMS:
+                    continue
+                probe_url = _build_page_url(sorted_url, candidate_spec, 2)
+                if probe_url in visited_page_urls:
+                    continue
+                visited_page_urls.add(probe_url)
+                tier_candidates.append((candidate_spec, probe_url))
+            if not tier_candidates:
+                continue
+
+            if len(tier_candidates) > 1 and crawl_concurrency > 1 and not isinstance(fetcher, MockFixtureFetcher):
+                with ThreadPoolExecutor(max_workers=min(len(tier_candidates), crawl_concurrency)) as pool:
+                    tier_resps = list(pool.map(lambda pair: fetcher.fetch_page(pair[1]), tier_candidates))
+                for (candidate_spec, probe_url), probe_resp in zip(tier_candidates, tier_resps):
+                    if _accept_probe(candidate_spec, probe_url, probe_resp):
+                        break
+            else:
+                for candidate_spec, probe_url in tier_candidates:
+                    if _accept_probe(candidate_spec, probe_url, fetcher.fetch_page(probe_url)):
+                        break
+            if active_page_spec is not None:
+                break
 
         if active_page_spec is None and settings.infinite_scroll_enabled and (
             infinite_scroll_fn is not None or not isinstance(fetcher, MockFixtureFetcher)
@@ -1551,97 +1607,197 @@ def crawl_and_sample_listing(
                         f"Infinite-scroll capture complete: {len(seen_pids)} unique products collected across {scroll_steps} scroll step(s)"
                     )
 
-    if not used_infinite_scroll:
-        for page_num in range(start_page_num, max_pages_limit + 1):
-            if (time.monotonic() - crawl_start_ts) >= max_crawl_seconds:
-                _emit(f"Stopping listing crawl at page {page_num - 1}: reached time budget ({max_crawl_seconds}s).")
-                break
-            if max_expected_items is not None and len(seen_pids) >= max_expected_items:
+    def _consume_fetched_page(
+        page_num: int,
+        next_url: str,
+        resp: Any,
+    ) -> str:
+        """Process one fetched page response in strict ascending page order. Returns 'ok'|'skip'|'stop'."""
+        nonlocal consecutive_failures, consecutive_low_yield, pages_fetched, current_url, current_soup
+        if resp is None or not resp.ok:
+            if resp is not None and resp.status_code in {404, 410}:
+                return "stop"
+            consecutive_failures += 1
+            if consecutive_failures >= max(1, settings.max_consecutive_page_failures) or not active_page_spec:
                 _emit(
-                    f"Stopping listing crawl at page {page_num - 1}: collected {len(seen_pids)} unique products (catalog target ~{total_detected})."
+                    f"Stopping full-list crawl after {consecutive_failures} consecutive failed page(s) at page {page_num}."
                 )
-                break
-            if consecutive_failures > 0 and active_page_spec:
-                next_url = _build_page_url(sorted_url, active_page_spec, page_num)
-            else:
-                next_url = _find_next_page_url(current_soup, current_url, base_url=sorted_url)
-                if not next_url and active_page_spec and (total_detected is None or len(seen_pids) < total_detected):
-                    next_url = _build_page_url(sorted_url, active_page_spec, page_num)
-            if (
-                not next_url
-                or next_url in visited_page_urls
-                or not _is_same_category_pagination_url(next_url, sorted_url)
-            ):
-                break
-            visited_page_urls.add(next_url)
+                return "stop"
             _emit(
-                f"Crawling listing page {page_num}/{max_pages_limit} ({len(seen_pids)} unique products captured)..."
+                f"Skipping listing page {page_num} after retries ({resp.error if resp else 'error'}); "
+                f"advancing to page {page_num + 1}..."
             )
-            resp = _fetch_page_with_retry(next_url, page_num)
-            if resp is None or not resp.ok:
-                if resp is not None and resp.status_code in {404, 410}:
-                    break
-                consecutive_failures += 1
-                if consecutive_failures >= max(1, settings.max_consecutive_page_failures) or not active_page_spec:
+            return "skip"
+
+        consecutive_failures = 0
+        final_page_url = resp.final_url or next_url
+        if (final_page_url != next_url and final_page_url in visited_page_urls) or not _is_same_category_pagination_url(
+            final_page_url, sorted_url
+        ):
+            _emit(
+                f"Stopping listing crawl at page {page_num}: redirected back or outside category ({final_page_url})."
+            )
+            return "stop"
+        visited_page_urls.add(final_page_url)
+        pages_fetched += 1
+        page_items, current_soup = _extract_page_items(
+            resp.text,
+            final_page_url,
+            page_num,
+            classifier,
+            settings,
+            rejected,
+            inferred_patterns=inferred_patterns,
+            sponsored_out=sponsored_raw,
+        )
+        if not page_items:
+            return "stop"
+        if p1_url_set and (len({it.url for it in page_items} & p1_url_set) / len(page_items)) >= 0.80:
+            return "stop"
+        already_seen_count = sum(
+            1 for it in page_items if (it.product_id or extract_product_id(it.url)).lower() in seen_pids
+        )
+        if (already_seen_count / len(page_items)) >= 0.85:
+            _emit(
+                f"Stopping listing crawl at page {page_num}: {already_seen_count}/{len(page_items)} products already seen."
+            )
+            return "stop"
+        new_pid_added = 0
+        for item in page_items:
+            pid_low = (item.product_id or extract_product_id(item.url)).lower()
+            if pid_low not in seen_pids:
+                seen_pids.add(pid_low)
+                new_pid_added += 1
+            raw_items.append(item)
+        current_url = final_page_url
+        if new_pid_added == 0:
+            return "stop"
+        if new_pid_added < 2:
+            consecutive_low_yield += 1
+            if consecutive_low_yield >= 2:
+                _emit(f"Stopping listing crawl at page {page_num}: consecutive pages added fewer than 2 new products.")
+                return "stop"
+        else:
+            consecutive_low_yield = 0
+        return "ok"
+
+    if not used_infinite_scroll:
+        if active_page_spec and crawl_concurrency > 1 and not isinstance(fetcher, MockFixtureFetcher):
+            page_num = start_page_num
+            while page_num <= max_pages_limit:
+                if (time.monotonic() - crawl_start_ts) >= max_crawl_seconds:
                     _emit(
-                        f"Stopping full-list crawl after {consecutive_failures} consecutive failed page(s) at page {page_num}."
+                        f"Stopping listing crawl at page {page_num - 1}: reached time budget ({max_crawl_seconds}s)."
                     )
                     break
-                _emit(
-                    f"Skipping listing page {page_num} after retries ({resp.error if resp else 'error'}); "
-                    f"advancing to page {page_num + 1}..."
-                )
-                continue
-            consecutive_failures = 0
-            final_page_url = resp.final_url or next_url
-            if (final_page_url != next_url and final_page_url in visited_page_urls) or not _is_same_category_pagination_url(
-                final_page_url, sorted_url
-            ):
-                _emit(
-                    f"Stopping listing crawl at page {page_num}: redirected back or outside category ({final_page_url})."
-                )
-                break
-            visited_page_urls.add(final_page_url)
-            pages_fetched += 1
-            page_items, current_soup = _extract_page_items(
-                resp.text,
-                final_page_url,
-                page_num,
-                classifier,
-                settings,
-                rejected,
-                inferred_patterns=inferred_patterns,
-                sponsored_out=sponsored_raw,
-            )
-            if not page_items:
-                break
-            if p1_url_set and (len({it.url for it in page_items} & p1_url_set) / len(page_items)) >= 0.80:
-                break
-            already_seen_count = sum(
-                1 for it in page_items if (it.product_id or extract_product_id(it.url)).lower() in seen_pids
-            )
-            if (already_seen_count / len(page_items)) >= 0.85:
-                _emit(
-                    f"Stopping listing crawl at page {page_num}: {already_seen_count}/{len(page_items)} products already seen."
-                )
-                break
-            new_pid_added = 0
-            for item in page_items:
-                pid_low = (item.product_id or extract_product_id(item.url)).lower()
-                if pid_low not in seen_pids:
-                    seen_pids.add(pid_low)
-                    new_pid_added += 1
-                raw_items.append(item)
-            current_url = final_page_url
-            if new_pid_added == 0:
-                break
-            if new_pid_added < 2:
-                consecutive_low_yield += 1
-                if consecutive_low_yield >= 2:
-                    _emit(f"Stopping listing crawl at page {page_num}: consecutive pages added fewer than 2 new products.")
+                if max_expected_items is not None and len(seen_pids) >= max_expected_items:
+                    _emit(
+                        f"Stopping listing crawl at page {page_num - 1}: collected {len(seen_pids)} unique products (catalog target ~{total_detected})."
+                    )
                     break
-            else:
-                consecutive_low_yield = 0
+
+                explicit_next = (
+                    None
+                    if consecutive_failures > 0
+                    else _find_next_page_url(current_soup, current_url, base_url=sorted_url)
+                )
+                if explicit_next is None and total_detected is not None and len(seen_pids) >= total_detected:
+                    break
+
+                remaining_pages = max_pages_limit - page_num + 1
+                if total_detected is not None and total_detected > len(seen_pids) and len(p1_items) >= 4:
+                    est_per_page = max(len(raw_items) / max(pages_fetched, 1), len(p1_items))
+                    remaining_est = max(1, math.ceil((total_detected - len(seen_pids)) / max(est_per_page, 1.0)))
+                    wave_size = min(crawl_concurrency, remaining_pages, remaining_est)
+                elif total_detected is not None and len(seen_pids) >= total_detected:
+                    wave_size = 1
+                else:
+                    wave_size = min(crawl_concurrency, remaining_pages)
+
+                wave_tasks: list[tuple[int, str]] = []
+                for offset in range(wave_size):
+                    p_idx = page_num + offset
+                    if offset == 0 and explicit_next is not None:
+                        cand_u = explicit_next
+                    else:
+                        cand_u = _build_page_url(sorted_url, active_page_spec, p_idx)
+                    if (
+                        not cand_u
+                        or cand_u in visited_page_urls
+                        or not _is_same_category_pagination_url(cand_u, sorted_url)
+                    ):
+                        continue
+                    visited_page_urls.add(cand_u)
+                    wave_tasks.append((p_idx, cand_u))
+
+                if not wave_tasks:
+                    break
+
+                if len(wave_tasks) == 1:
+                    _emit(
+                        f"Crawling listing page {wave_tasks[0][0]}/{max_pages_limit} ({len(seen_pids)} unique products captured)..."
+                    )
+                    resp_one = _fetch_page_with_retry(wave_tasks[0][1], wave_tasks[0][0])
+                    wave_results = [(wave_tasks[0][0], wave_tasks[0][1], resp_one, [])]
+                else:
+                    _emit(
+                        f"Crawling listing pages {wave_tasks[0][0]}–{wave_tasks[-1][0]}/{max_pages_limit} ({len(seen_pids)} unique products captured)..."
+                    )
+                    with ThreadPoolExecutor(max_workers=len(wave_tasks)) as pool:
+                        fetched_list = list(
+                            pool.map(lambda pair: _fetch_page_with_retry_collect(pair[1], pair[0]), wave_tasks)
+                        )
+                    wave_results = [
+                        (p_idx, p_url, resp_obj, r_msgs)
+                        for (p_idx, p_url), (resp_obj, r_msgs) in zip(wave_tasks, fetched_list)
+                    ]
+
+                stop_crawl = False
+                for p_idx, p_url, resp_obj, r_msgs in wave_results:
+                    for msg in r_msgs:
+                        _emit(msg)
+                    if max_expected_items is not None and len(seen_pids) >= max_expected_items:
+                        _emit(
+                            f"Stopping listing crawl at page {p_idx - 1}: collected {len(seen_pids)} unique products (catalog target ~{total_detected})."
+                        )
+                        stop_crawl = True
+                        break
+                    outcome = _consume_fetched_page(p_idx, p_url, resp_obj)
+                    if outcome == "stop":
+                        stop_crawl = True
+                        break
+                if stop_crawl:
+                    break
+                page_num = wave_tasks[-1][0] + 1
+        else:
+            for page_num in range(start_page_num, max_pages_limit + 1):
+                if (time.monotonic() - crawl_start_ts) >= max_crawl_seconds:
+                    _emit(f"Stopping listing crawl at page {page_num - 1}: reached time budget ({max_crawl_seconds}s).")
+                    break
+                if max_expected_items is not None and len(seen_pids) >= max_expected_items:
+                    _emit(
+                        f"Stopping listing crawl at page {page_num - 1}: collected {len(seen_pids)} unique products (catalog target ~{total_detected})."
+                    )
+                    break
+                if consecutive_failures > 0 and active_page_spec:
+                    next_url = _build_page_url(sorted_url, active_page_spec, page_num)
+                else:
+                    next_url = _find_next_page_url(current_soup, current_url, base_url=sorted_url)
+                    if not next_url and active_page_spec and (total_detected is None or len(seen_pids) < total_detected):
+                        next_url = _build_page_url(sorted_url, active_page_spec, page_num)
+                if (
+                    not next_url
+                    or next_url in visited_page_urls
+                    or not _is_same_category_pagination_url(next_url, sorted_url)
+                ):
+                    break
+                visited_page_urls.add(next_url)
+                _emit(
+                    f"Crawling listing page {page_num}/{max_pages_limit} ({len(seen_pids)} unique products captured)..."
+                )
+                resp = _fetch_page_with_retry(next_url, page_num)
+                if _consume_fetched_page(page_num, next_url, resp) == "stop":
+                    break
 
     strategy_label = (
         "infinite_scroll"

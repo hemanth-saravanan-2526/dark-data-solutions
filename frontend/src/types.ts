@@ -18,6 +18,8 @@ export interface CategorySchema {
   category_name: string;
   currency_code: string;
   currency_symbol: string;
+  detected_language?: string | null;
+  detected_language_name?: string | null;
   search_url_template?: string | null;
   filter_attrs: AttributeSpec[];
   decision_attrs: AttributeSpec[];
@@ -192,6 +194,9 @@ export interface DashboardMeta {
   total_catalog_products: number;
   currency_code: string;
   currency_symbol: string;
+  detected_language?: string | null;
+  detected_language_name?: string | null;
+  has_english_translation?: boolean;
   search_mode: 'simulated' | 'live' | 'hybrid';
   model_used: string;
   generated_at: string;

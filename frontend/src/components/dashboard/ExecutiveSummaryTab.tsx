@@ -46,6 +46,15 @@ export const ExecutiveSummaryTab: React.FC<ExecutiveSummaryTabProps> = ({ datase
     [schema]
   );
 
+  const attrLabelByName = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const a of allOrderedAttrs) {
+      map.set(a.name, a.label || a.name);
+      map.set(a.name.toLowerCase(), a.label || a.name);
+    }
+    return map;
+  }, [allOrderedAttrs]);
+
   const [selectedAttrName, setSelectedAttrName] = useState<string>(
     allOrderedAttrs[0]?.name || ''
   );
@@ -238,7 +247,7 @@ export const ExecutiveSummaryTab: React.FC<ExecutiveSummaryTabProps> = ({ datase
         {/* KPI 2 */}
         <div className="rounded-[6px] border border-[#e5e5e5] border-t-4 border-t-[#ff7a00] bg-white px-4 py-3.5">
           <div className="text-[11px] font-bold uppercase tracking-[0.06em] text-[#4a5b6d]">
-            {kpi2 ? `Products with ${kpi2.name}` : 'Top attribute recovery'}
+            {kpi2 ? `Products with ${attrLabelByName.get(kpi2.name) || kpi2.name}` : 'Top attribute recovery'}
           </div>
           <div className="mt-1.5 flex items-baseline gap-1.5 text-[24px] font-bold leading-none">
             <span className="text-[#6b7280]">{kpi2 ? kpi2.in_filter_today : 0}</span>

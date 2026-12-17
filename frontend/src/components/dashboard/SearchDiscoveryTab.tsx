@@ -33,6 +33,15 @@ export const SearchDiscoveryTab: React.FC<SearchDiscoveryTabProps> = ({
   const [openQueryId, setOpenQueryId] = useState<string | null>(null);
   const rowRefs = useRef<Record<string, HTMLTableRowElement | null>>({});
 
+  const attrLabelByName = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const a of [...schema.decision_attrs, ...schema.filter_attrs]) {
+      map.set(a.name, a.label || a.name);
+      map.set(a.name.toLowerCase(), a.label || a.name);
+    }
+    return map;
+  }, [schema]);
+
   const productByN = useMemo(() => {
     const map = new Map<number, AuditedProduct>();
     for (const p of products) {
@@ -115,7 +124,7 @@ export const SearchDiscoveryTab: React.FC<SearchDiscoveryTabProps> = ({
       for (const [attrName, list] of topAttrs) {
         cards.push({
           id: `attr:${attrName}`,
-          title: attrName,
+          title: attrLabelByName.get(attrName) || attrLabelByName.get(attrName.toLowerCase()) || attrName,
           subtitle: `${list.length} queries · by attribute`,
           queries: list,
         });
@@ -123,7 +132,7 @@ export const SearchDiscoveryTab: React.FC<SearchDiscoveryTabProps> = ({
     }
 
     return cards;
-  }, [queries]);
+  }, [queries, attrLabelByName]);
 
   const activeCard = filterCards.find((c) => c.id === activeFilterId);
   const displayedQueries = activeCard ? activeCard.queries : queries;

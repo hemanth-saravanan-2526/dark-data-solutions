@@ -706,9 +706,17 @@ class WebApp:
                 return _json_response(HTTPStatus.NOT_FOUND, {"error": "Phase 2 dashboard_data.json not generated yet"})
             data = _read_json(ctx.dashboard_data_path)
             if isinstance(data, dict):
+                from darkdata_scraper.phase2.translator import detect_dataset_language
+
                 meta = data.setdefault("meta", {})
-                if isinstance(meta, dict) and not meta.get("retailer_logo_url"):
-                    meta["retailer_logo_url"] = f"./api/runs/{run_id}/logo"
+                if isinstance(meta, dict):
+                    if not meta.get("retailer_logo_url"):
+                        meta["retailer_logo_url"] = f"./api/runs/{run_id}/logo"
+                    if not meta.get("detected_language"):
+                        d_code, d_name = detect_dataset_language(data)
+                        meta["detected_language"] = d_code
+                        meta["detected_language_name"] = d_name
+                    meta["has_english_translation"] = ctx.dashboard_data_en_path.exists()
                 return _json_response(HTTPStatus.OK, data)
             return (
                 HTTPStatus.OK,
@@ -1365,6 +1373,35 @@ class WebApp:
             except Exception as exc:
                 return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return _json_response(HTTPStatus.OK, updated_dataset.model_dump(by_alias=True))
+
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "translate":
+            user, err = self._require_user(headers)
+            if err is not None:
+                return err
+            run_id = parts[2]
+            if not _RUN_ID_RE.match(run_id):
+                return _json_response(HTTPStatus.BAD_REQUEST, {"error": "Invalid run_id"})
+            if not self._can_access_run(run_id, user):
+                return _json_response(HTTPStatus.FORBIDDEN, {"error": "Access denied to translate this report"})
+            ctx = RunContext(run_id=run_id, runs_root=self.runs_root)
+            if not ctx.dashboard_data_path.exists():
+                return _json_response(HTTPStatus.NOT_FOUND, {"error": "Dashboard data not found for this run"})
+
+            from darkdata_scraper.phase2.translator import load_or_create_english_translation
+
+            try:
+                translated_ds = load_or_create_english_translation(ctx)
+            except FileNotFoundError as exc:
+                return _json_response(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            except RuntimeError as exc:
+                return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except Exception as exc:
+                return _json_response(HTTPStatus.BAD_GATEWAY, {"error": f"Translation failed: {exc}"})
+
+            payload = translated_ds.model_dump(by_alias=True)
+            if isinstance(payload.get("meta"), dict) and not payload["meta"].get("retailer_logo_url"):
+                payload["meta"]["retailer_logo_url"] = f"./api/runs/{run_id}/logo"
+            return _json_response(HTTPStatus.OK, payload)
 
         return _json_response(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {path}"})
 

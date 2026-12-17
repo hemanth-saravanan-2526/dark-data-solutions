@@ -30,6 +30,8 @@ class CategorySchema(BaseModel):
     category_name: str
     currency_code: str = "USD"
     currency_symbol: str = "$"
+    detected_language: str = "en"
+    detected_language_name: str = "English"
     search_url_template: str | None = None
     filter_attrs: list[AttributeSpec] = Field(default_factory=list)
     decision_attrs: list[AttributeSpec] = Field(default_factory=list)
@@ -172,6 +174,9 @@ class DashboardMeta(BaseModel):
     total_catalog_products: int
     currency_code: str = "USD"
     currency_symbol: str = "$"
+    detected_language: str | None = None
+    detected_language_name: str | None = None
+    has_english_translation: bool = False
     search_mode: Literal["simulated", "live", "hybrid"] = "simulated"
     model_used: str
     generated_at: str

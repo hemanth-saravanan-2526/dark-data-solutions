@@ -896,6 +896,7 @@ class JobManager:
             profile = load_site_profile()
             profile.discovery.sample_size = app_cfg.pdp_count
             profile.discovery.max_pages = app_cfg.max_pages
+            profile.discovery.listing_crawl_concurrency = max(1, min(8, app_cfg.listing_crawl_concurrency))
             orch_cfg = OrchestratorConfig(concurrency=job.concurrency)
 
             if job.mode == "mock":

@@ -62,6 +62,8 @@ Return ONLY a valid JSON object matching this exact schema:
 {
   "retailer_name": "Brand/Retailer display name, e.g. Simons or Zalando",
   "category_name": "Clean category name, e.g. Women's Coats & Jackets or Handbags",
+  "detected_language": "ISO 639-1 2-letter language code of the storefront catalog text, e.g. en, es, de, fr, it, pt",
+  "detected_language_name": "English name of that language, e.g. English, Spanish, German, French",
   "search_url_template": "URL template with {q} placeholder for live keyword search if inferable, e.g. https://www.simons.ca/en/search--search?query={q} or https://www.zalando.ie/men/?q={q}",
   "filter_attrs": [
     {
@@ -245,12 +247,23 @@ def discover_category_schema(
     if not isinstance(search_tpl, str) or "{q}" not in search_tpl:
         search_tpl = _default_search_template(domain, input_url)
 
+    raw_lang_code = str(raw.get("detected_language") or "en").strip().lower()
+    if not re.fullmatch(r"[a-z]{2}(?:-[a-z]{2})?", raw_lang_code):
+        raw_lang_code = "en"
+    else:
+        raw_lang_code = raw_lang_code.split("-", 1)[0]
+    raw_lang_name = str(raw.get("detected_language_name") or "").strip() or (
+        "English" if raw_lang_code == "en" else raw_lang_code.upper()
+    )
+
     return CategorySchema(
         retailer_name=str(raw.get("retailer_name") or _guess_retailer_name(domain)).strip(),
         domain=domain,
         category_name=str(raw.get("category_name") or "Product Catalog").strip(),
         currency_code=currency_code,
         currency_symbol=currency_sym,
+        detected_language=raw_lang_code,
+        detected_language_name=raw_lang_name,
         search_url_template=search_tpl,
         filter_attrs=filter_specs[:5],
         decision_attrs=decision_specs,

@@ -78,7 +78,8 @@ class DiscoverySettings(BaseModel):
     long_tail_count: int = 15
     full_list_capture: bool = True
     max_pages: int = 150
-    max_crawl_seconds: int = 300
+    max_crawl_seconds: int = 600
+    listing_crawl_concurrency: int = 4
     page_jump_threshold: int = 100
     collapse_variants: bool = True
     allow_cross_locale: bool = False
@@ -109,7 +110,7 @@ class DiscoverySettings(BaseModel):
     enforce_page_load_check: bool = True
     page_fetch_retries: int = 2
     page_retry_backoff_seconds: float = 2.0
-    max_consecutive_page_failures: int = 2
+    max_consecutive_page_failures: int = 3
     sort_query_keys: list[str] = Field(
         default_factory=lambda: [
             "sort",
@@ -219,6 +220,7 @@ class AppPipelineConfig(BaseModel):
     search_audit_mode: str = "live"
     pdp_count: int = 25
     max_pages: int = 150
+    listing_crawl_concurrency: int = 4
     concurrency: int = 2
     base_rules_pack: str = "default_pdp_rules.yaml"
     always_synthesize_rules: bool = True
@@ -569,6 +571,10 @@ class RunContext:
     @property
     def dashboard_data_path(self) -> Path:
         return self.run_dir / "dashboard_data.json"
+
+    @property
+    def dashboard_data_en_path(self) -> Path:
+        return self.run_dir / "dashboard_data_en.json"
 
     @property
     def dashboard_html_path(self) -> Path:
