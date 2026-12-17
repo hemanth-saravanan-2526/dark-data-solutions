@@ -634,3 +634,42 @@ def test_parallel_hidden_path_probe_and_wave_concurrent_crawl_with_embedded_tota
     # Tier-1 parallel probe only touched ?page=2 and /2/, never ?p=2 or ?currentPage=2!
     assert f"{base_url}?p=2" not in fetched
     assert f"{base_url}?currentPage=2" not in fetched
+
+
+def test_cp_pagination_param_detection_and_hidden_probing():
+    """Verify generic ?cp=N (current page) query param is detected, excluded from PDPs, and crawled."""
+    import re
+    from bs4 import BeautifulSoup
+    from darkdata_scraper.config import DiscoverySettings
+    from darkdata_scraper.discovery.listing_crawler import _detect_page_param, crawl_and_sample_listing
+    from darkdata_scraper.discovery.page_fetcher import PageResponse
+
+    base_url = "https://electronics.example.com/site/searchpage.jsp?id=pcat17071"
+
+    def _cp_html(pnum: int, with_link: bool = False) -> str:
+        cards = "".join(
+            f'<article data-product-id="watch-{pnum}-{i}"><a href="/site/smartwatch-{pnum}-{i}/{pnum}00{i}.p">'
+            f'<img src="w.jpg"/><h2>Smartwatch {pnum}-{i}</h2><span>$249.00</span></a></article>'
+            for i in range(1, 5)
+        )
+        link = f'<a href="{base_url}&cp={pnum + 1}">{pnum + 1}</a>' if (with_link and pnum < 3) else ""
+        return f"<html><body><h1>Smartwatches</h1><span>12 results</span><main>{cards}{link}</main></body></html>"
+
+    # 1. Explicit ?cp=2 link on Page 1 is detected cleanly
+    assert _detect_page_param(BeautifulSoup(_cp_html(1, with_link=True), "lxml"), base_url) == "cp"
+
+    # 2. Hidden ?cp=2 probing works even without explicit pagination links
+    class _CpFetcher:
+        def fetch_page(self, url: str, expected_text: str | None = None) -> PageResponse:
+            m = re.search(r"[?&]cp=(\d+)", url)
+            if not m:
+                return PageResponse(url=url, final_url=base_url, status_code=200, text=_cp_html(1), ok=True)
+            pnum = int(m.group(1))
+            if pnum in (2, 3):
+                return PageResponse(url=url, final_url=url, status_code=200, text=_cp_html(pnum), ok=True)
+            return PageResponse(url=url, final_url=url, status_code=404, text="", ok=False, error="404")
+
+    settings = DiscoverySettings(full_list_capture=True, infinite_scroll_enabled=False, listing_crawl_concurrency=4)
+    out = crawl_and_sample_listing(base_url, _cp_html(1, with_link=False), _CpFetcher(), settings)
+    assert out.pages_fetched == 3
+    assert len(out.full_catalog_items) == 12

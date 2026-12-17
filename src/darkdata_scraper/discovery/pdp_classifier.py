@@ -29,7 +29,7 @@ _TEMPLATE_TOKENS = ("${", "{{", "}}", "%7b%7b", "%24%7b")
 _LOCALE_PREFIX_RE = re.compile(r"^/([a-z]{2}(?:-[a-z]{2})?)(?:/|$)", re.I)
 _COLLECTION_PRODUCT_RE = re.compile(r"^(/collections/[^/]+)(/products/[^/?#]+)$", re.I)
 _PAGINATION_QUERY_KEYS = frozenset(
-    {"page", "p", "pg", "pagenumber", "page_number", "start", "offset", "cursor"}
+    {"page", "p", "pg", "cp", "currentpage", "pagenumber", "page_number", "start", "offset", "cursor"}
 )
 _PAGINATION_CONTAINER_TOKENS = ("pagination", "pager", "loadmore", "load-more")
 _ISO_LANGS = frozenset(

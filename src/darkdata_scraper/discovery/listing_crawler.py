@@ -45,7 +45,7 @@ _EXTENDED_COUNT_PATTERNS = [
 ]
 _STANDALONE_COUNT_RE = re.compile(r"^\(?\s*([\d][,\.\s\d]{0,10})\s*\)?$")
 _PRICE_OR_PCT_DISQUALIFIER_RE = re.compile(r"[$€£₹%°]")
-_HIDDEN_PAGE_PARAMS = ("page", "p", "currentPage", "__path__/numeric", "__path__/page")
+_HIDDEN_PAGE_PARAMS = ("page", "p", "cp", "currentPage", "__path__/numeric", "__path__/page")
 _VISIBLE_PAGE_SIZE_PATTERNS = [
     re.compile(r"\bviewed\s+(\d+)\s+of\s+[\d,]+\b", re.I),
     re.compile(r"\bshowing\s+(?:\d+\s*[-–]\s*)?(\d+)\s+of\s+[\d,]+\b", re.I),
@@ -86,7 +86,7 @@ _PRICE_RE = re.compile(
     re.I,
 )
 _REVIEW_COUNT_RE = re.compile(r"\((\d{1,5})\)|\b(\d{1,5})\s+reviews?\b", re.I)
-_PAGINATION_PARAM_RE = re.compile(r"[?&](page|p|pg|currentPage|pageNumber|pn)=(\d+)", re.I)
+_PAGINATION_PARAM_RE = re.compile(r"[?&](page|p|pg|cp|currentPage|pageNumber|pn)=(\d+)", re.I)
 _PATH_PAGE_SUFFIX_RE = re.compile(
     r"^/(?:(?P<num>\d+)|(?P<prefix>page|p|pg|pagina|seite)[/-]?(?P<pnum>\d+))$",
     re.I,
@@ -761,7 +761,7 @@ def _detect_page_param(soup: BeautifulSoup, current_url: str) -> str | None:
             return m.group(1)
     parsed = urlparse(current_url)
     qs = parse_qs(parsed.query)
-    for key in ("page", "p", "pg", "currentPage", "pageNumber", "pn"):
+    for key in ("page", "p", "pg", "cp", "currentPage", "pageNumber", "pn"):
         if key in qs:
             return key
     return None
@@ -1491,7 +1491,7 @@ def crawl_and_sample_listing(
         sorted_path = urlparse(sorted_url).path.rstrip("/")
         probe_tiers: list[tuple[str, ...]] = [
             ("page", "__path__/numeric"),
-            ("p", "currentPage", "__path__/page"),
+            ("p", "cp", "currentPage", "__path__/page"),
         ]
         if crawl_concurrency <= 1 or isinstance(fetcher, MockFixtureFetcher):
             probe_tiers = [tuple(_HIDDEN_PAGE_PARAMS)]
