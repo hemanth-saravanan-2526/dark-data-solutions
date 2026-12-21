@@ -101,3 +101,23 @@ def test_rejects_same_listing_and_pagination_links_and_allows_brand_slugs():
 
     ok_loc, _, reason_loc = clf.classify("/en-ae/na-kd/na-kd-ankle-boot/prd/998877", anchor_tag=brand_anchor)
     assert not ok_loc and reason_loc == "cross_locale:en-ae"
+
+
+def test_html_sku_pattern_preserves_zalando_and_rejects_editorial_html():
+    zalando_clf = PdpClassifier("https://www.zalando.ie/mens-clothing-jackets/", DiscoverySettings())
+    ok_z, _, reason_z = zalando_clf.classify(
+        "https://www.zalando.ie/alessandro-zavetti-nevori-puffer-jacket-winter-jacket-jet-black-alk22t02b-q11.html"
+    )
+    assert ok_z and reason_z == "positive_pdp_pattern"
+
+    coolblue_clf = PdpClassifier(
+        "https://www.coolblue.de/en/coffee-machines/espresso-machines/fully-automatic-espresso-machines/filter",
+        DiscoverySettings(),
+    )
+    for bad in (
+        "/en/advice/choosing-fully-automatic-espresso-machines.html",
+        "/en/c/coolblue-has-the-chip-leading-shops-2026-quality-mark.html",
+        "/en/c/business.html",
+    ):
+        ok_bad, _, reason_bad = coolblue_clf.classify(bad)
+        assert not ok_bad, f"Expected non-PDP rejection for {bad}, got ok ({reason_bad})"

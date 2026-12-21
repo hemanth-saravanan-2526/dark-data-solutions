@@ -673,3 +673,50 @@ def test_cp_pagination_param_detection_and_hidden_probing():
     out = crawl_and_sample_listing(base_url, _cp_html(1, with_link=False), _CpFetcher(), settings)
     assert out.pages_fetched == 3
     assert len(out.full_catalog_items) == 12
+
+
+def test_overlay_anchor_title_backfill_and_minority_editorial_not_rescued():
+    """Backfill titles from sibling/duplicate anchors and block weak minority editorial rescues."""
+    from darkdata_scraper.config import DiscoverySettings
+    from darkdata_scraper.discovery.listing_crawler import _extract_page_items, _infer_pdp_url_patterns
+    from darkdata_scraper.discovery.pdp_classifier import PdpClassifier
+    from darkdata_scraper.models import RejectedUrl
+
+    base_url = "https://www.coolblue.de/en/coffee-machines/espresso-machines/fully-automatic-espresso-machines/filter"
+    cards = []
+    for i in range(1, 17):
+        pid = 876220 + i
+        href = f"/en/product/{pid}/philips-2200-ep222{i}-10.html"
+        cards.append(
+            f'<div class="product-card"><div class="inner">'
+            f'<a href="{href}"></a>'
+            f'<span><a href="{href}">Philips 2200 EP222{i}/10</a></span>'
+            f"<div><span>€ 299,-</span></div>"
+            f"</div></div>"
+        )
+    # Add 3 editorial /c/ links that must NOT be rescued into product cards
+    editorial = "".join(
+        f'<div><a href="/en/c/{slug}.html">{label}</a></div>'
+        for slug, label in (("business", "Business"), ("app", "Our app"), ("about-us", "About"))
+    )
+    html = f"<html><body><main>{''.join(cards)}{editorial}</main></body></html>"
+
+    settings = DiscoverySettings()
+    clf = PdpClassifier(base_url, settings)
+    rejected: list[RejectedUrl] = []
+    inferred = []
+    items, _ = _extract_page_items(html, base_url, 1, clf, settings, rejected, inferred_patterns=inferred)
+
+    assert len(items) == 16
+    assert items[0].title == "Philips 2200 EP2221/10"
+    assert items[0].product_id == "876221"
+    assert all("/en/product/" in it.url for it in items)
+    assert all(it.title and it.title.startswith("Philips 2200") for it in items)
+
+    # Even directly passing minority editorial URLs alongside 16 PDPs must not emit a locale-only pattern
+    seeds = [it.url for it in items] + [
+        f"https://www.coolblue.de/en/c/{s}.html" for s in ("business", "app", "about-us")
+    ]
+    pats = _infer_pdp_url_patterns(seeds)
+    assert len(pats) == 1
+    assert any(kind == "num" for kind, _ in pats[0])

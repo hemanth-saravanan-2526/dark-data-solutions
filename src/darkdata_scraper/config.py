@@ -153,7 +153,7 @@ class DiscoverySettings(BaseModel):
             r"/item/[^/?#]+",
             r"/pd/[^/?#]+",
             r"/shop/product/[^/?#]+",
-            r"-[a-z0-9]{6,}-[a-z0-9]{2,}\.html$",
+            r"-(?=[a-z0-9]*\d)[a-z0-9]{6,}-[a-z0-9]{2,}\.html$",
             r"--\d+-\d+/?$",
         ]
     )
@@ -175,6 +175,9 @@ class DiscoverySettings(BaseModel):
             r"/contact",
             r"/faq",
             r"/help",
+            r"/advice/",
+            r"/guides?/",
+            r"/editorial/",
             r"/collections/?$",
             r"/collections/[^/]+/?$",
             r"/category/?$",

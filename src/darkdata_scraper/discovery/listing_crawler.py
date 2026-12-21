@@ -18,6 +18,7 @@ from darkdata_scraper.config import DiscoverySettings
 from darkdata_scraper.discovery.page_fetcher import ListingPageFetcher, MockFixtureFetcher
 from darkdata_scraper.discovery.pdp_classifier import (
     PdpClassifier,
+    _extract_locale_prefix,
     _registrable_host,
     extract_product_id,
 )
@@ -205,6 +206,29 @@ def _extract_card_details(anchor: Tag) -> tuple[str | None, str | None, int | No
     container = _find_card_container(anchor)
     title_el = container.find(["h2", "h3", "h4"]) or anchor
     title = re.sub(r"\s+", " ", title_el.get_text(" ", strip=True)).strip() or None
+    if title is None:
+        raw_href = (anchor.get("href") or "").strip()
+        if raw_href:
+            for sib_a in container.find_all("a", href=True):
+                if sib_a is anchor:
+                    continue
+                if (sib_a.get("href") or "").strip() == raw_href:
+                    cand = re.sub(r"\s+", " ", sib_a.get_text(" ", strip=True)).strip()
+                    if len(cand) >= 2:
+                        title = cand
+                        break
+        if title is None:
+            for attr_val in (anchor.get("title"), anchor.get("aria-label")):
+                cand = re.sub(r"\s+", " ", str(attr_val or "")).strip()
+                if len(cand) >= 2:
+                    title = cand
+                    break
+        if title is None:
+            img_el = anchor.find("img", alt=True)
+            if img_el is not None:
+                cand = re.sub(r"\s+", " ", str(img_el.get("alt") or "")).strip()
+                if len(cand) >= 2:
+                    title = cand
     text_blob = container.get_text(" ", strip=True)
     price_m = _PRICE_RE.search(text_blob)
     price = price_m.group(0) if price_m else None
@@ -823,8 +847,11 @@ def _infer_pdp_url_patterns(seed_urls: list[str]) -> list[UrlSignature]:
             by_len.setdefault(len(segs), []).append(segs)
 
     patterns: list[UrlSignature] = []
+    max_bucket = max((len(rows) for rows in by_len.values()), default=0)
     for seg_len, rows in sorted(by_len.items()):
         if len(rows) < 3:
+            continue
+        if max_bucket >= 6 and len(rows) < max(3, int(max_bucket * 0.25)):
             continue
         sig: list[tuple[str, str | None]] = []
         for idx in range(seg_len):
@@ -841,7 +868,12 @@ def _infer_pdp_url_patterns(seed_urls: list[str]) -> list[UrlSignature]:
                 sig.append(("slug", None))
             else:
                 sig.append(("any", None))
-        if any(kind in {"lit", "num", "html"} for kind, _ in sig):
+        has_num = any(kind == "num" for kind, _ in sig)
+        has_non_locale_lit = any(
+            kind == "lit" and literal and _extract_locale_prefix(f"/{literal}") is None
+            for kind, literal in sig
+        )
+        if has_num or has_non_locale_lit:
             patterns.append(tuple(sig))
     return patterns
 
@@ -923,6 +955,7 @@ def _extract_page_items(
         sponsored_local: list[OrganicListingItem] = []
         low_conf_candidates: list[tuple[int, Tag, str, str, int]] = []
         seen_local: set[str] = set()
+        items_by_url: dict[str, OrganicListingItem] = {}
         seen_sponsored: set[str] = set()
         for dom_idx, anchor in enumerate(scope_node.find_all("a", href=True)):
             if anchor.find_parent(["nav", "header", "footer"]):
@@ -966,25 +999,31 @@ def _extract_page_items(
                     low_conf_candidates.append((dom_idx, anchor, raw_href, norm_url, rej_pos))
                 continue
             if norm_url in seen_local:
+                existing = items_by_url.get(norm_url)
+                if existing is not None and not existing.title:
+                    cand_title = re.sub(r"\s+", " ", anchor.get_text(" ", strip=True)).strip()
+                    if len(cand_title) < 2:
+                        cand_title = re.sub(
+                            r"\s+", " ", str(anchor.get("title") or anchor.get("aria-label") or "")
+                        ).strip()
+                    if len(cand_title) >= 2:
+                        existing.title = cand_title
                 continue
 
             seen_local.add(norm_url)
             title, price, review_count, brand_hint, card_el = _extract_card_details(anchor)
-            accepted_with_idx.append(
-                (
-                    dom_idx,
-                    OrganicListingItem(
-                        url=norm_url,
-                        listing_page=page_num,
-                        position_on_page=0,
-                        title=title,
-                        price=price,
-                        review_count=review_count,
-                        product_id=extract_product_id(norm_url, card_el),
-                        brand=brand_hint,
-                    ),
-                )
+            new_item = OrganicListingItem(
+                url=norm_url,
+                listing_page=page_num,
+                position_on_page=0,
+                title=title,
+                price=price,
+                review_count=review_count,
+                product_id=extract_product_id(norm_url, card_el),
+                brand=brand_hint,
             )
+            items_by_url[norm_url] = new_item
+            accepted_with_idx.append((dom_idx, new_item))
 
         # Learn repeating PDP URL signatures from high-confidence seeds and rescue lazy-loaded cards.
         learned = _infer_pdp_url_patterns([it.url for _, it in accepted_with_idx])

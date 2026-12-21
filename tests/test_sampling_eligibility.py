@@ -70,6 +70,18 @@ def test_extract_product_id_generic_patterns():
     assert extract_product_id("https://www.retailer.com/brand/leather-boot/prd/210907050") == "210907050"
     assert extract_product_id("https://www.simons.ca/en/coats/wool--11843-218785") == "11843-218785"
     assert extract_product_id("https://www.shop.com/products/jacket-1") == "jacket-1"
+    assert (
+        extract_product_id("https://www.zalando.ie/alessandro-zavetti-nevori-puffer-alk22t02b-q11.html")
+        == "alk22t02b-q11"
+    )
+    assert (
+        extract_product_id("https://www.coolblue.de/en/product/935247/philips-2300-ep2331-10-lattego.html")
+        == "935247"
+    )
+    assert (
+        extract_product_id("https://www.coolblue.de/en/product/866681/philips-5400-ep5447-90-lattego.html")
+        == "866681"
+    )
 
 
 def test_full_list_rules_1_to_6_skips_and_zero_double_fetch(tmp_path: Path):
@@ -382,3 +394,141 @@ def test_rule5e_circuit_breaker_stops_after_15_consecutive_failures(tmp_path: Pa
     assert sampled == []
     assert len(audit.picks) == 0
     assert any("15 consecutive page-load failures" in e for e in events)
+
+
+def test_prefetch_skips_inferred_capped_brand_when_brand_raw_missing(tmp_path: Path):
+    """Skip 4th+ item of an already-capped brand using title/slug without live PDP fetch."""
+    from darkdata_scraper.discovery.eligibility import select_eligible_25
+    from darkdata_scraper.discovery.pdp_classifier import PdpClassifier
+    from darkdata_scraper.models import CatalogListItem
+
+    cat_url = "https://www.coolblue.de/en/coffee-machines/espresso-machines/filter"
+    items = [
+        CatalogListItem(
+            rank=1,
+            product_id="1001",
+            url="https://www.coolblue.de/en/product/1001/de-longhi-magnifica-s.html",
+            listing_page=1,
+            position_on_page=1,
+            title="De'Longhi Magnifica S",
+            brand_raw=None,
+        ),
+        CatalogListItem(
+            rank=2,
+            product_id="1002",
+            url="https://www.coolblue.de/en/product/1002/de-longhi-rivelia.html",
+            listing_page=1,
+            position_on_page=2,
+            title="De'Longhi Rivelia",
+            brand_raw=None,
+        ),
+        CatalogListItem(
+            rank=3,
+            product_id="1003",
+            url="https://www.coolblue.de/en/product/1003/de-longhi-dinamica.html",
+            listing_page=1,
+            position_on_page=3,
+            title="De'Longhi Dinamica",
+            brand_raw=None,
+        ),
+        CatalogListItem(
+            rank=4,
+            product_id="1004",
+            url="https://www.coolblue.de/en/product/1004/de-longhi-magnifica-evo.html",
+            listing_page=1,
+            position_on_page=4,
+            title="De'Longhi Magnifica Evo",
+            brand_raw=None,
+        ),
+        CatalogListItem(
+            rank=5,
+            product_id="1005",
+            url="https://www.coolblue.de/en/product/1005/de-longhi-eletta.html",
+            listing_page=1,
+            position_on_page=5,
+            title=None,
+            brand_raw=None,
+        ),
+        CatalogListItem(
+            rank=6,
+            product_id="1006",
+            url="https://www.coolblue.de/en/product/1006/jura-e8.html",
+            listing_page=1,
+            position_on_page=6,
+            title="Jura E8",
+            brand_raw=None,
+        ),
+        CatalogListItem(
+            rank=7,
+            product_id="1007",
+            url="https://www.coolblue.de/en/product/1007/siemens-eq6.html",
+            listing_page=1,
+            position_on_page=7,
+            title="Siemens EQ6",
+            brand_raw=None,
+        ),
+    ]
+
+    pdp_brands = {
+        "1001": "De'Longhi",
+        "1002": "De'Longhi",
+        "1003": "De'Longhi",
+        "1004": "De'Longhi",
+        "1005": "De'Longhi",
+        "1006": "Jura",
+        "1007": "Siemens",
+    }
+
+    class _BrandClient:
+        def __init__(self):
+            self.calls: list[str] = []
+
+        def health_check(self) -> OrchestratorHealth:
+            return OrchestratorHealth(ok=True, max_running=5, client_timeout_s=60.0)
+
+        def fetch_url(self, url: str, run_id: str, expected_text: str | None = None) -> FetchResult:
+            self.calls.append(url)
+            pid = extract_product_id(url)
+            brand = pdp_brands[pid]
+            html = (
+                f"<html><head><title>Machine {pid}</title>"
+                f'<script type="application/ld+json">{{"@type":"Product","name":"Machine {pid}","brand":{{"@type":"Brand","name":"{brand}"}},"description":"Automatic espresso machine with grinder."}}</script>'
+                f"</head><body><h1>Machine {pid}</h1><p>Fresh beans brewed daily.</p></body></html>"
+            )
+            return FetchResult(
+                url=url,
+                ok=True,
+                agent_result="success",
+                http_status=200,
+                upstream_status_code=200,
+                final_url=url,
+                html_content=html,
+            )
+
+    settings = DiscoverySettings(sample_size=4, best_seller_count=4, long_tail_count=0, max_per_brand=2)
+    client = _BrandClient()
+    sampled, audit = select_eligible_25(
+        catalog_items=items,
+        sponsored_items=[],
+        raw_items_count=len(items),
+        duplicates_removed=0,
+        listing_filters=[],
+        category_url=cat_url,
+        resolved_sorted_url=cat_url,
+        sort_source="default_order",
+        classifier=PdpClassifier(cat_url, settings),
+        settings=settings,
+        run_ctx=RunContext(run_id="prefetch-brand-cap", runs_root=tmp_path),
+        pdp_verifier_client=client,
+    )
+
+    assert len(sampled) == 4
+    # Target ranks for N=7, sample_size=4 are [1, 2, 4, 7]; after 1001 & 1002 cap De'Longhi at 2/2,
+    # 1004 (title match) and 1005 (URL slug match) must be skipped WITHOUT live-fetching!
+    assert all("1004" not in u and "1005" not in u for u in client.calls)
+    assert len(client.calls) == 4
+    skipped_pids = {s.product_id: s for s in audit.skips if s.rule == "5a_brand_cap"}
+    assert "1004" in skipped_pids
+    assert "1005" in skipped_pids
+    assert "Inferred brand" in skipped_pids["1004"].reason
+    assert "Inferred brand" in skipped_pids["1005"].reason

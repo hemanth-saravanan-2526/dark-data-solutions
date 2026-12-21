@@ -283,6 +283,7 @@ _PID_ATTR_NAMES = (
 )
 _DUAL_ID_PATH_RE = re.compile(r"--(\d+-\d+)/?$")
 _MARKER_ID_PATH_RE = re.compile(r"/(?:prd|products?|p|pd|dp|item|sku|style)/([^/?#]+)/?$", re.I)
+_MARKER_NUMERIC_ID_RE = re.compile(r"/(?:products?|p)/(\d{4,})(?:/|$)", re.I)
 _MARKER_SEGMENT_RE = re.compile(r"/(?:prd|dp|pd|item)/([^/?#]+)", re.I)
 _HTML_SUFFIX_ID_RE = re.compile(r"-([a-z0-9]{5,}(?:-[a-z0-9]{2,})?)\.html?$", re.I)
 _TRAILING_NUM_ID_RE = re.compile(r"/(\d{5,})/?$")
@@ -302,7 +303,14 @@ def extract_product_id(url: str, card_tag: Tag | None = None) -> str:
                     return val.strip()
 
     path = urlparse(url).path or "/"
-    for pat in (_DUAL_ID_PATH_RE, _MARKER_ID_PATH_RE, _MARKER_SEGMENT_RE, _HTML_SUFFIX_ID_RE, _TRAILING_NUM_ID_RE):
+    for pat in (
+        _DUAL_ID_PATH_RE,
+        _MARKER_ID_PATH_RE,
+        _MARKER_NUMERIC_ID_RE,
+        _MARKER_SEGMENT_RE,
+        _HTML_SUFFIX_ID_RE,
+        _TRAILING_NUM_ID_RE,
+    ):
         m = pat.search(path)
         if m:
             tok = re.sub(r"\.html?$", "", m.group(1), flags=re.I).strip()

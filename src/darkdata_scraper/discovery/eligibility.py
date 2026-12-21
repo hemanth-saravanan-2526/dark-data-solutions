@@ -217,6 +217,61 @@ def extract_dynamic_colours(listing_filters: list[ListingFilterFacet]) -> set[st
     return colours
 
 
+_BRAND_FACET_TOKENS = ("brand", "marke", "marca", "marque", "merk")
+
+
+def extract_dynamic_brands(
+    listing_filters: list[ListingFilterFacet],
+    subline_suffixes: list[str],
+) -> list[str]:
+    """Extract normalized brand options dynamically from Page-1 listing filters."""
+    brands: list[str] = []
+    for facet in listing_filters:
+        if any(k in facet.name.lower() for k in _BRAND_FACET_TOKENS):
+            for opt in facet.options:
+                stripped = _strip_subline_suffixes(opt, subline_suffixes).lower()
+                if len(stripped) >= 3:
+                    brands.append(stripped)
+    return brands
+
+
+def _infer_capped_brand_from_text(
+    title: str | None,
+    url: str,
+    capped_brands: set[str],
+) -> str | None:
+    """Match title or final URL slug prefix against already-capped brands (token-level)."""
+    if not capped_brands:
+        return None
+    candidates: list[tuple[str, list[str]]] = []
+    for b in capped_brands:
+        if len(b) < 3:
+            continue
+        b_tokens = re.findall(r"[a-z0-9]+", b.lower())
+        if b_tokens:
+            candidates.append((b, b_tokens))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda pair: (-len(pair[1]), -len(pair[0])))
+
+    if title:
+        t_tokens = re.findall(r"[a-z0-9]+", title.lower())
+        for b, b_tokens in candidates:
+            if len(t_tokens) >= len(b_tokens) and t_tokens[: len(b_tokens)] == b_tokens:
+                return b
+        return None
+
+    segs = [s for s in urlparse(url).path.strip("/").split("/") if s]
+    if not segs:
+        return None
+    slug = re.sub(r"\.html?$", "", segs[-1], flags=re.I)
+    s_tokens = re.findall(r"[a-z0-9]+", slug.lower())
+    for b, b_tokens in candidates:
+        if len(s_tokens) >= len(b_tokens) and s_tokens[: len(b_tokens)] == b_tokens:
+            return b
+    return None
+
+
 def normalize_style_key(
     title: str | None,
     url: str,
@@ -585,7 +640,8 @@ def select_eligible_25(
     )
 
     known_brands = build_known_brands_index(
-        [it.brand_raw for it in catalog_items],
+        [it.brand_raw for it in catalog_items]
+        + extract_dynamic_brands(listing_filters, settings.brand_subline_suffixes),
         settings.brand_subline_suffixes,
     )
     dynamic_colours = extract_dynamic_colours(listing_filters)
@@ -691,6 +747,30 @@ def select_eligible_25(
                         )
                     )
                     continue
+
+                if not relax_brand_cap and not b_canon:
+                    capped_brands = {
+                        b
+                        for b, cnt in brand_counts.items()
+                        if cnt >= settings.max_per_brand and len(b) >= 3
+                    }
+                    if capped_brands:
+                        inferred_capped = _infer_capped_brand_from_text(
+                            cand.title, cand.url, capped_brands
+                        )
+                        if inferred_capped:
+                            skips.append(
+                                SamplingSkipRecord(
+                                    target_sample_index=slot.sample_index,
+                                    target_rank=slot.rank,
+                                    skipped_rank=cand.rank,
+                                    product_id=cand.product_id,
+                                    url=cand.url,
+                                    rule="5a_brand_cap",
+                                    reason=f"Inferred brand '{inferred_capped}' already has {brand_counts[inferred_capped]}/{settings.max_per_brand} picks",
+                                )
+                            )
+                            continue
 
                 s_key = normalize_style_key(cand.title, cand.url, b_canon, dynamic_colours)
                 if s_key in picked_style_keys:
