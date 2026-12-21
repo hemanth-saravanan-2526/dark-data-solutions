@@ -545,7 +545,13 @@ def _extract_total_count(soup: BeautifulSoup, min_count: int = 1) -> int | None:
         for block in _iter_json_ld_blocks(payload):
             if block.get("@type") == "ItemList":
                 num = block.get("numberOfItems")
-                if isinstance(num, int) and num >= floor_val:
+                elem_list = block.get("itemListElement")
+                is_page_only = isinstance(elem_list, list) and len(elem_list) == num
+                if (
+                    isinstance(num, int)
+                    and num >= floor_val
+                    and not (is_page_only and num <= floor_val)
+                ):
                     jsonld_counts.append(num)
     best_jsonld = max(jsonld_counts) if jsonld_counts else None
 
@@ -1520,11 +1526,16 @@ def crawl_and_sample_listing(
     # Strictly fallback-only: when Page 1 has no explicit Next link or ?page=/path param,
     # probe hidden URL pagination (?page=2, /2/, ?p=2, ?currentPage=2, /page/2) before falling back to infinite scroll.
     has_explicit_next = _find_next_page_url(p1_soup, current_url, base_url=sorted_url) is not None
+    has_pagination_markup = bool(
+        p1_soup.select(
+            "nav[aria-label*='pag' i] a[href], [class*='paginat' i] a[href], a[aria-label*='next page' i]"
+        )
+    )
     should_probe_hidden_pagination = (
         not has_explicit_next
         and active_page_spec is None
         and bool(p1_items)
-        and (total_detected is None or total_detected > len(p1_items))
+        and (total_detected is None or total_detected > len(p1_items) or has_pagination_markup)
     )
     if should_probe_hidden_pagination:
         sorted_path = urlparse(sorted_url).path.rstrip("/")

@@ -720,3 +720,53 @@ def test_overlay_anchor_title_backfill_and_minority_editorial_not_rescued():
     pats = _infer_pdp_url_patterns(seeds)
     assert len(pats) == 1
     assert any(kind == "num" for kind, _ in pats[0])
+
+
+def test_page_only_jsonld_itemlist_does_not_suppress_hidden_pagination_probe():
+    """Page-1-only JSON-LD ItemList (numberOfItems == len(itemListElement) == len(p1_items)) must not block ?page=2 probing."""
+    import json
+    import re
+    from bs4 import BeautifulSoup
+    from darkdata_scraper.config import DiscoverySettings
+    from darkdata_scraper.discovery.listing_crawler import _extract_total_count, crawl_and_sample_listing
+    from darkdata_scraper.discovery.page_fetcher import PageResponse
+
+    base_url = "https://www.coolblue.example.de/en/coffee-machines/espresso-machines/filter?sort=most-sold"
+
+    def _page_html(pnum: int) -> str:
+        cards = "".join(
+            f'<div class="product-card"><a href="/en/product/{pnum}00{i}/philips-{pnum}-{i}.html"></a>'
+            f'<span><a href="/en/product/{pnum}00{i}/philips-{pnum}-{i}.html">Philips {pnum}-{i}</a></span>'
+            f"<div><span>€ 399,-</span></div></div>"
+            for i in range(1, 11)
+        )
+        elems = [
+            {"@type": "ListItem", "position": i, "url": f"https://www.coolblue.example.de/en/product/{pnum}00{i}/philips-{pnum}-{i}.html"}
+            for i in range(1, 11)
+        ]
+        ld = json.dumps({"@context": "https://schema.org", "@type": "ItemList", "numberOfItems": 10, "itemListElement": elems})
+        # Off-path pagination link (mirrors Coolblue's /filter/coffee-machines/...?page=2)
+        pager = (
+            '<nav aria-label="Paging"><a aria-label="next page" href="/filter/coffee-machines/espresso-machines/filter?sort=most-sold&page=2">Next</a></nav>'
+            if pnum == 1
+            else ""
+        )
+        return f'<html><head><script type="application/ld+json">{ld}</script></head><body><main>{cards}{pager}</main></body></html>'
+
+    p1 = _page_html(1)
+    assert _extract_total_count(BeautifulSoup(p1, "lxml"), min_count=10) is None
+
+    class _TwoPageFetcher:
+        def fetch_page(self, url: str, expected_text: str | None = None) -> PageResponse:
+            m = re.search(r"[?&]page=(\d+)", url)
+            if not m:
+                return PageResponse(url=url, final_url=url, status_code=404, text="", ok=False, error="404")
+            pnum = int(m.group(1))
+            if pnum == 2:
+                return PageResponse(url=url, final_url=url, status_code=200, text=_page_html(2), ok=True)
+            return PageResponse(url=url, final_url=url, status_code=404, text="", ok=False, error="404")
+
+    settings = DiscoverySettings(full_list_capture=True, infinite_scroll_enabled=False, listing_crawl_concurrency=4)
+    out = crawl_and_sample_listing(base_url, p1, _TwoPageFetcher(), settings)
+    assert out.pages_fetched == 2
+    assert len(out.full_catalog_items) == 20
