@@ -84,32 +84,52 @@ def discover_pdp_links(
                 f"Failed to fetch initial listing page {input_url}: {p1_resp.error or p1_resp.status_code}"
             )
 
-        sort_res = resolve_sorted_url(input_url, p1_resp.text, settings)
-        _emit(f"Sort resolved ({sort_res.sort_source}): {sort_res.resolved_url}")
-        pages_extra = 0
-        sorted_html = p1_resp.text
-        sorted_final_url = p1_resp.final_url or input_url
-        if sort_res.resolved_url != input_url:
-            _emit(f"Fetching sorted listing page 1: {sort_res.resolved_url}")
-            sorted_resp = fetcher.fetch_page(sort_res.resolved_url, expected_text=expected_text)
-            if sorted_resp.ok:
-                sorted_html = sorted_resp.text
-                sorted_final_url = sorted_resp.final_url or sort_res.resolved_url
-                pages_extra = 1
-            else:
-                sort_res.resolved_url = input_url
-                sort_res.sort_source = "default_order"
-                sort_res.detected_label = None
-                _emit("Sorted URL fetch failed; falling back to default page order")
+        def _crawl_from_p1(resp_p1: Any):
+            is_t2 = str(getattr(resp_p1, "strategy", "") or "").startswith("tier2_fallback:")
+            if is_t2:
+                _emit("Tier 1 unavailable/blocked; using Tier 2 fallback (Bright Data) for this run")
+            s_res = resolve_sorted_url(input_url, resp_p1.text, settings)
+            _emit(f"Sort resolved ({s_res.sort_source}): {s_res.resolved_url}")
+            p_extra = 0
+            s_html = resp_p1.text
+            s_final = resp_p1.final_url or input_url
+            if s_res.resolved_url != input_url:
+                _emit(f"Fetching sorted listing page 1: {s_res.resolved_url}")
+                sorted_resp = fetcher.fetch_page(s_res.resolved_url, expected_text=expected_text)
+                if sorted_resp.ok:
+                    s_html = sorted_resp.text
+                    s_final = sorted_resp.final_url or s_res.resolved_url
+                    p_extra = 1
+                else:
+                    s_res.resolved_url = input_url
+                    s_res.sort_source = "default_order"
+                    s_res.detected_label = None
+                    _emit("Sorted URL fetch failed; falling back to default page order")
+            crawl_out = crawl_and_sample_listing(
+                s_res.resolved_url,
+                s_html,
+                fetcher,
+                settings,
+                on_event=on_event,
+                initial_final_url=s_final,
+                tier2_fallback_active=is_t2,
+                tier2_enable_page_jump=bool(getattr(fetcher, "fallback_enable_page_jump", True)),
+                tier2_max_listing_pages=int(getattr(fetcher, "fallback_max_listing_pages", 15)),
+            )
+            return s_res, crawl_out, p_extra, is_t2
 
-        crawl = crawl_and_sample_listing(
-            sort_res.resolved_url,
-            sorted_html,
-            fetcher,
-            settings,
-            on_event=on_event,
-            initial_final_url=sorted_final_url,
-        )
+        sort_res, crawl, pages_extra, used_t2 = _crawl_from_p1(p1_resp)
+        if (
+            not crawl.full_catalog_items
+            and not used_t2
+            and hasattr(fetcher, "escalate_to_fallback")
+            and fetcher.escalate_to_fallback(input_url)
+        ):
+            _emit("Tier 1 returned 0 products on Page 1; escalating run to Tier 2 fallback (Bright Data)...")
+            p1_t2_resp = fetcher.fetch_page(input_url, expected_text=expected_text)
+            if p1_t2_resp.ok:
+                sort_res, crawl, pages_extra, used_t2 = _crawl_from_p1(p1_t2_resp)
+
         filters = crawl.listing_filters
         full_catalog_items = crawl.full_catalog_items
         sponsored_items = crawl.sponsored_items
@@ -198,10 +218,15 @@ def discover_pdp_links(
         encoding="utf-8",
     )
 
+    reported_total = (
+        max(audit_report.n, crawl.total_products_detected)
+        if from_full_list is None and traversal_mode == "page_jump"
+        else (audit_report.n or (crawl.total_products_detected if from_full_list is None else 0))
+    )
     return DiscoveryResult(
         run_id=run_ctx.run_id,
         sort_resolution=sort_res,
-        total_products_detected=audit_report.n or (crawl.total_products_detected if from_full_list is None else 0),
+        total_products_detected=reported_total,
         cutoff_c=audit_report.c if audit_report.n > 0 else None,
         duplicates_removed=duplicates_removed,
         skips_count=len(audit_report.skips),

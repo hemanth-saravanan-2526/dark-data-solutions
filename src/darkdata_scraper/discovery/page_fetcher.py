@@ -32,6 +32,8 @@ class PageResponse:
     text: str
     ok: bool
     error: str | None = None
+    service: str | None = None
+    strategy: str = ""
 
 
 class ListingPageFetcher(Protocol):
@@ -94,7 +96,20 @@ class OrchestratorListingFetcher:
             text=result.html_content or "",
             ok=result.ok and bool(result.html_content),
             error=result.error or (None if result.ok else result.agent_result),
+            service=result.service,
+            strategy=result.strategy,
         )
+
+    def escalate_to_fallback(self, url: str) -> bool:
+        return self.client.force_escalate_domain(url, self.discover_run_id)
+
+    @property
+    def fallback_enable_page_jump(self) -> bool:
+        return bool(self.client.config.fallback.enable_page_jump)
+
+    @property
+    def fallback_max_listing_pages(self) -> int:
+        return max(1, int(self.client.config.fallback.max_listing_pages))
 
 
 class MockFixtureFetcher:

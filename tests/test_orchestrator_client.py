@@ -3,10 +3,20 @@
 import base64
 import json
 
+import pytest
 import responses
 
-from darkdata_scraper.config import OrchestratorConfig
+from darkdata_scraper.config import FallbackUnblockerConfig, OrchestratorConfig
 from darkdata_scraper.orchestrator.client import OrchestratorClient
+from darkdata_scraper.orchestrator.fallback import clear_all_run_states
+
+
+@pytest.fixture(autouse=True)
+def _isolate_fallback_env(monkeypatch):
+    monkeypatch.setenv("FALLBACK_PROVIDER", "none")
+    clear_all_run_states()
+    yield
+    clear_all_run_states()
 
 
 @responses.activate
@@ -129,3 +139,34 @@ def test_sends_x_api_key_and_handles_401_unauthorized():
     assert res.agent_result == "unauthorized"
     assert res.permanent_failure is True
     assert res.http_status == 401
+
+
+@responses.activate
+def test_http_200_with_body_status_error_and_empty_content_is_rejected():
+    """Mirrors Lookfantastic's contradictory Orchestrator payload ('not fetched (success)')."""
+    responses.add(
+        responses.POST,
+        "http://orch.test:8050/v1/fetch",
+        json={
+            "service": None,
+            "status": "error",
+            "url": "https://www.lookfantastic.com/c/serums/",
+            "error": "not fetched (success)",
+        },
+        headers={
+            "X-Agent-Result": "success",
+            "X-Agent-Strategy": "requests",
+            "X-Agent-Attempts": "1",
+        },
+        status=200,
+    )
+    client = OrchestratorClient(
+        OrchestratorConfig(
+            base_url="http://orch.test:8050",
+            fallback=FallbackUnblockerConfig(provider="none"),
+        )
+    )
+    res = client.fetch_url("https://www.lookfantastic.com/c/serums/", run_id="r-lf")
+    assert res.ok is False
+    assert res.html_content is None
+    assert res.error == "not fetched (success)"

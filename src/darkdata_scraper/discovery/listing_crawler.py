@@ -1232,6 +1232,9 @@ def crawl_and_sample_listing(
     on_event: Callable[[str], None] | None = None,
     infinite_scroll_fn: Callable[..., tuple[list[OrganicListingItem], int]] | None = None,
     initial_final_url: str | None = None,
+    tier2_fallback_active: bool = False,
+    tier2_enable_page_jump: bool = True,
+    tier2_max_listing_pages: int = 15,
 ) -> CrawlOutput:
     """
     Crawl organic PDP links in listing order, capture Page-1 filters, and apply 25-PDP sampling.
@@ -1313,9 +1316,9 @@ def crawl_and_sample_listing(
     path_page_spec = None if page_param is not None else _detect_path_pagination(p1_soup, sorted_url)
     active_page_spec: str | None = page_param or path_page_spec
 
-    # Page-Jump Mode only when explicitly enabled (full_list_capture=False).
+    # Page-Jump Mode when explicitly enabled (full_list_capture=False) or automatically on Tier-2 fallback runs.
     if (
-        not settings.full_list_capture
+        (not settings.full_list_capture or (tier2_fallback_active and tier2_enable_page_jump))
         and total_detected is not None
         and total_detected >= settings.page_jump_threshold
         and page_size > 0
@@ -1459,6 +1462,10 @@ def crawl_and_sample_listing(
 
         if sampled:
             sampled.sort(key=lambda s: s.sample_index)
+            all_jump_raw = [it for p in sorted(page_cache.keys()) for it in page_cache[p]]
+            jump_catalog, jump_sponsored, jump_dupes = _dedup_and_number_catalog(
+                all_jump_raw, sponsored_raw
+            )
             return CrawlOutput(
                 sampled_products=sampled,
                 listing_filters=filters,
@@ -1466,6 +1473,10 @@ def crawl_and_sample_listing(
                 total_products_detected=total_detected,
                 pages_fetched=pages_fetched,
                 traversal_mode="page_jump",
+                raw_items_count=len(all_jump_raw),
+                duplicates_removed=jump_dupes,
+                full_catalog_items=jump_catalog,
+                sponsored_items=jump_sponsored,
             )
 
     # Rule 2: Page through the full sorted category once and collect every item.
@@ -1484,6 +1495,8 @@ def crawl_and_sample_listing(
     max_crawl_seconds = max(30, int(getattr(settings, "max_crawl_seconds", 300)))
 
     max_pages_limit = min(settings.max_pages, total_pages) if total_pages else settings.max_pages
+    if tier2_fallback_active:
+        max_pages_limit = min(max_pages_limit, max(1, int(tier2_max_listing_pages)))
     if total_detected is not None and total_detected > len(p1_items) and len(p1_items) >= 4:
         expected_pages = math.ceil(total_detected / len(p1_items))
         max_pages_limit = min(max_pages_limit, max(expected_pages + 2, 3))

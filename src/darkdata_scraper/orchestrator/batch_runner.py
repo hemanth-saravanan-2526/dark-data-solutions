@@ -102,12 +102,30 @@ def run_batch_fetch(
     selected = urls[:limit] if limit is not None and limit > 0 else list(urls)
 
     # Pre-flight health check to honor live server timeout & concurrency ceilings.
-    health = client.health_check()
-    if not health.ok:
-        raise RuntimeError("Orchestrator /v1/health reported ok=false")
-    if hasattr(client, "config"):
-        client.config.timeout_seconds = max(client.config.timeout_seconds, health.client_timeout_s)
-    effective_concurrency = max(1, min(config.concurrency, max(1, health.max_running - 1)))
+    # When Tier-2 fallback is configured, tolerate an unreachable Tier-1 health endpoint.
+    has_fallback = bool(getattr(client, "fallback_configured", False))
+    effective_concurrency = max(1, config.concurrency)
+    try:
+        health = client.health_check()
+        if not health.ok:
+            if has_fallback:
+                logger.warning("Orchestrator /v1/health reported ok=false; continuing with Tier-2 fallback.")
+            else:
+                raise RuntimeError("Orchestrator /v1/health reported ok=false")
+        else:
+            if hasattr(client, "config"):
+                client.config.timeout_seconds = max(client.config.timeout_seconds, health.client_timeout_s)
+            effective_concurrency = max(1, min(config.concurrency, max(1, health.max_running - 1)))
+    except RuntimeError:
+        raise
+    except Exception as exc:
+        if has_fallback:
+            logger.warning(
+                "Orchestrator /v1/health check failed (%s); continuing with Tier-2 fallback.",
+                exc,
+            )
+        else:
+            raise
 
     completed = _load_completed_urls(run_ctx.fetch_manifest_path) if resume else set()
     pending = [u for u in selected if u not in completed]

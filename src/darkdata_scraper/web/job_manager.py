@@ -41,6 +41,7 @@ from darkdata_scraper.extraction.rule_synthesizer import (
 from darkdata_scraper.models import ExtractionQAReport, FetchManifestRecord, RunSummary
 from darkdata_scraper.orchestrator.batch_runner import load_urls_from_txt, run_batch_fetch
 from darkdata_scraper.orchestrator.client import OrchestratorClient
+from darkdata_scraper.orchestrator.fallback import write_fallback_summary
 from darkdata_scraper.orchestrator.mock_client import MockOrchestratorClient
 
 RULES_DIR = PACKAGE_ROOT / "configs" / "rules"
@@ -1342,5 +1343,9 @@ class JobManager:
                             run_ctx.run_id,
                             cost_usd=cost_rep.totals.total_cost_usd,
                         )
+                except Exception:
+                    pass
+                try:
+                    write_fallback_summary(run_ctx)
                 except Exception:
                     pass

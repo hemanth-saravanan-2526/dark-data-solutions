@@ -29,6 +29,7 @@ from darkdata_scraper.extraction.rule_synthesizer import synthesize_site_rules_f
 from darkdata_scraper.models import RunSummary
 from darkdata_scraper.orchestrator.batch_runner import load_urls_from_txt, run_batch_fetch
 from darkdata_scraper.orchestrator.client import OrchestratorClient
+from darkdata_scraper.orchestrator.fallback import write_fallback_summary
 from darkdata_scraper.orchestrator.mock_client import MockOrchestratorClient
 from darkdata_scraper.phase2.pipeline import run_phase2_analysis
 
@@ -300,6 +301,7 @@ def run(
         cost_tracker=cost_tracker,
     )
     cost_tracker.write_reports(run_status="completed", sample_size=qa_report.total_pages)
+    write_fallback_summary(run_ctx)
 
     summary = RunSummary(
         run_id=run_ctx.run_id,

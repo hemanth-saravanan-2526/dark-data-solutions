@@ -406,6 +406,132 @@ def resolve_competitor_benchmark(
     return best_match
 
 
+class FallbackUnblockerConfig(BaseModel):
+    """Tier-2 Web Unblocker fallback settings (loaded from .env; off by default)."""
+
+    provider: Literal["none", "brightdata"] = "none"
+    mode: Literal["auto", "proxy", "api"] = "auto"
+    username: str | None = None
+    password: str | None = None
+    proxy_host: str = "brd.superproxy.io"
+    proxy_port: int = 33335
+    verify_ssl: bool = False
+    ca_cert: str | None = None
+    api_key: str | None = None
+    zone: str = "web_unlocker1"
+    endpoint: str = "https://ub.api.brightdata.com/request"
+    timeout_seconds: float = 65.0
+    default_country: str = "us"
+    max_requests_per_run: int = 120
+    max_listing_pages: int = 15
+    enable_page_jump: bool = True
+    retries: int = 1
+    retry_backoff_seconds: float = 2.0
+
+    def model_post_init(self, __context: Any) -> None:
+        load_local_env()
+        if "provider" not in self.model_fields_set:
+            env_prov = (os.environ.get("FALLBACK_PROVIDER") or "none").strip().lower()
+            self.provider = "brightdata" if env_prov == "brightdata" else "none"
+        if "mode" not in self.model_fields_set:
+            env_mode = (os.environ.get("BRIGHTDATA_MODE") or "auto").strip().lower()
+            if env_mode in {"auto", "proxy", "api"}:
+                self.mode = env_mode  # type: ignore[assignment]
+        if "username" not in self.model_fields_set:
+            raw = (os.environ.get("BRIGHTDATA_USERNAME") or "").strip()
+            self.username = raw or None
+        elif isinstance(self.username, str):
+            self.username = self.username.strip() or None
+        if "password" not in self.model_fields_set:
+            raw = (os.environ.get("BRIGHTDATA_PASSWORD") or "").strip()
+            self.password = raw or None
+        elif isinstance(self.password, str):
+            self.password = self.password.strip() or None
+        if "proxy_host" not in self.model_fields_set:
+            raw_host = (os.environ.get("BRIGHTDATA_PROXY_HOST") or "").strip()
+            if raw_host:
+                cleaned = re.sub(r"^https?://", "", raw_host, flags=re.I).rstrip("/")
+                if ":" in cleaned:
+                    host_part, port_part = cleaned.rsplit(":", 1)
+                    if port_part.isdigit() and "proxy_port" not in self.model_fields_set:
+                        self.proxy_port = int(port_part)
+                    cleaned = host_part
+                self.proxy_host = cleaned or "brd.superproxy.io"
+        if "proxy_port" not in self.model_fields_set:
+            raw_port = (os.environ.get("BRIGHTDATA_PROXY_PORT") or "").strip()
+            if raw_port.isdigit():
+                self.proxy_port = int(raw_port)
+        if "verify_ssl" not in self.model_fields_set:
+            self.verify_ssl = _env_bool("BRIGHTDATA_VERIFY_SSL", False)
+        if "ca_cert" not in self.model_fields_set:
+            raw_cert = (os.environ.get("BRIGHTDATA_CA_CERT") or "").strip()
+            self.ca_cert = raw_cert or None
+        elif isinstance(self.ca_cert, str):
+            self.ca_cert = self.ca_cert.strip() or None
+        if "api_key" not in self.model_fields_set:
+            raw_key = (os.environ.get("BRIGHTDATA_API_KEY") or "").strip()
+            self.api_key = raw_key or None
+        elif isinstance(self.api_key, str):
+            self.api_key = self.api_key.strip() or None
+        if "zone" not in self.model_fields_set:
+            raw_zone = (os.environ.get("BRIGHTDATA_ZONE") or "").strip()
+            if raw_zone:
+                self.zone = raw_zone
+        if "endpoint" not in self.model_fields_set:
+            raw_ep = (os.environ.get("BRIGHTDATA_ENDPOINT") or "").strip()
+            if raw_ep:
+                self.endpoint = raw_ep.rstrip("/")
+        else:
+            self.endpoint = self.endpoint.rstrip("/")
+        if "timeout_seconds" not in self.model_fields_set:
+            raw_t = (os.environ.get("BRIGHTDATA_TIMEOUT_SECONDS") or "").strip()
+            if raw_t:
+                try:
+                    self.timeout_seconds = max(5.0, float(raw_t))
+                except ValueError:
+                    pass
+        if "default_country" not in self.model_fields_set:
+            raw_c = (os.environ.get("BRIGHTDATA_DEFAULT_COUNTRY") or "").strip().lower()
+            if raw_c:
+                self.default_country = raw_c
+        if "max_requests_per_run" not in self.model_fields_set:
+            raw_m = (os.environ.get("FALLBACK_MAX_REQUESTS_PER_RUN") or "").strip()
+            if raw_m:
+                try:
+                    self.max_requests_per_run = max(1, int(raw_m))
+                except ValueError:
+                    pass
+        if "max_listing_pages" not in self.model_fields_set:
+            raw_lp = (os.environ.get("FALLBACK_MAX_LISTING_PAGES") or "").strip()
+            if raw_lp:
+                try:
+                    self.max_listing_pages = max(1, int(raw_lp))
+                except ValueError:
+                    pass
+        if "enable_page_jump" not in self.model_fields_set:
+            self.enable_page_jump = _env_bool("FALLBACK_ENABLE_PAGE_JUMP", True)
+
+    @property
+    def effective_mode(self) -> Literal["proxy", "api"] | None:
+        if self.provider != "brightdata":
+            return None
+        has_proxy = bool(self.username and self.password)
+        has_api = bool(self.api_key)
+        if self.mode == "proxy":
+            return "proxy" if has_proxy else None
+        if self.mode == "api":
+            return "api" if has_api else None
+        if has_proxy:
+            return "proxy"
+        if has_api:
+            return "api"
+        return None
+
+    @property
+    def configured(self) -> bool:
+        return self.effective_mode is not None
+
+
 class OrchestratorConfig(BaseModel):
     """Runtime settings for the Orchestration Agent API client."""
 
@@ -417,6 +543,7 @@ class OrchestratorConfig(BaseModel):
     consecutive_error_pause_threshold: int = 5
     backoff_seconds: tuple[float, ...] = (10.0, 30.0, 60.0)
     compress_html: bool = False
+    fallback: FallbackUnblockerConfig = Field(default_factory=FallbackUnblockerConfig)
 
     def model_post_init(self, __context: Any) -> None:
         load_local_env()
@@ -626,6 +753,10 @@ class RunContext:
     @property
     def followup_request_path(self) -> Path:
         return self.run_dir / "followup_request.json"
+
+    @property
+    def fallback_summary_path(self) -> Path:
+        return self.run_dir / "fallback_summary.json"
 
     def find_retailer_logo(self) -> Path | None:
         """Return the cached retailer logo file inside the run workspace if present."""
