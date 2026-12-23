@@ -14,6 +14,7 @@ from darkdata_scraper.orchestrator.fallback import (
     BrightDataUnlockerClient,
     FallbackClientProtocol,
     domain_for_escalation,
+    emit_fallback_log,
     get_run_state,
     is_domain_escalated,
     is_soft_blocked_html,
@@ -82,12 +83,18 @@ class OrchestratorClient:
         if state.tier2_attempts >= self.config.fallback.max_requests_per_run:
             return False
         domain = domain_for_escalation(url)
-        mark_domain_escalated(
+        newly = mark_domain_escalated(
             run_id,
             domain,
             self._fallback_client.provider_name,
             self.config.fallback.effective_mode,
         )
+        if newly:
+            emit_fallback_log(
+                run_id,
+                f"Tier 1 returned 0 products on Page 1 for {domain}; escalating run to Tier 2 ({self._fallback_client.provider_name}/{self.config.fallback.effective_mode or 'auto'})",
+                level="warn",
+            )
         return True
 
     def _headers(self) -> dict[str, str]:
@@ -118,6 +125,11 @@ class OrchestratorClient:
             provider=provider,
             mode=mode,
         ):
+            emit_fallback_log(
+                run_id,
+                f"Tier 2 per-run request cap ({self.config.fallback.max_requests_per_run}) reached on {domain_for_escalation(url)}; skipping Tier 2",
+                level="warn",
+            )
             return FetchResult(
                 url=url,
                 ok=False,
@@ -259,14 +271,10 @@ class OrchestratorClient:
                 self.config.fallback.effective_mode,
             )
             if newly_escalated:
-                logger.info(
-                    "Tier 1 Orchestrator failed on %s (%s: %s); escalating run %s to Tier 2 (%s/%s)",
-                    domain,
-                    t1.agent_result,
-                    t1.error or "-",
+                emit_fallback_log(
                     run_id,
-                    self._fallback_client.provider_name,
-                    self.config.fallback.effective_mode or "custom",
+                    f"Tier 1 Orchestrator failed on {domain} ({t1.agent_result}: {t1.error or '-'}); escalating run to Tier 2 ({self._fallback_client.provider_name}/{self.config.fallback.effective_mode or 'auto'})",
+                    level="warn",
                 )
             return self._execute_tier2(url, run_id)
 

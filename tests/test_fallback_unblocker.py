@@ -26,6 +26,7 @@ from darkdata_scraper.orchestrator.fallback import (
     clear_all_run_states,
     infer_country_from_url,
     is_soft_blocked_html,
+    register_fallback_logger,
     write_fallback_summary,
 )
 
@@ -52,9 +53,9 @@ def test_config_effective_mode_auto_prefers_proxy_over_api(monkeypatch):
     assert cfg.max_requests_per_run == 120
     assert cfg.max_listing_pages == 15
 
-    # API-only when username/password are absent
-    monkeypatch.delenv("BRIGHTDATA_USERNAME", raising=False)
-    monkeypatch.delenv("BRIGHTDATA_PASSWORD", raising=False)
+    # API-only when username/password are blank (set empty so load_local_env() won't reload .env)
+    monkeypatch.setenv("BRIGHTDATA_USERNAME", "")
+    monkeypatch.setenv("BRIGHTDATA_PASSWORD", "")
     cfg_api = FallbackUnblockerConfig()
     assert cfg_api.effective_mode == "api"
     assert cfg_api.configured is True
@@ -395,3 +396,54 @@ def test_batch_runner_continues_when_tier1_health_down_and_fallback_configured(t
     )
     assert summary.succeeded == 1
     assert summary.retryable_failed == 0
+
+
+@responses.activate
+def test_backend_only_fallback_logger_captures_escalation_retry_success_and_summary(tmp_path: Path):
+    logged: list[tuple[str, str]] = []
+    run_id = "log-sink-run"
+    register_fallback_logger(run_id, lambda msg, level="info": logged.append((level, msg)))
+
+    responses.add(
+        responses.POST,
+        "http://orch.test:8050/v1/fetch",
+        json={"status": "error", "error": "not fetched (success)"},
+        headers={"X-Agent-Result": "success"},
+        status=200,
+    )
+
+    fb_cfg = FallbackUnblockerConfig(
+        provider="brightdata",
+        mode="proxy",
+        username="brd-customer-c1-zone-web_unlocker1",
+        password="top-secret-password-xyz",
+        retries=1,
+        retry_backoff_seconds=0.0,
+    )
+    session = MagicMock(spec=requests.Session)
+    session.get.side_effect = [
+        requests.ReadTimeout("Read timed out. (read timeout=65.0)"),
+        MagicMock(
+            status_code=200,
+            text="<html><title>Pergolas</title><body><a href='/p/1'>Pergola</a></body></html>",
+            url="https://www.manomano.co.uk/pergolas-1828",
+        ),
+    ]
+    bd_client = BrightDataUnlockerClient(fb_cfg, session=session, sleep_fn=lambda _: None)
+    orch = OrchestratorClient(
+        OrchestratorConfig(base_url="http://orch.test:8050", fallback=fb_cfg),
+        fallback_client=bd_client,
+    )
+
+    res = orch.fetch_url("https://www.manomano.co.uk/pergolas-1828", run_id=f"{run_id}-discover")
+    assert res.ok is True
+    write_fallback_summary(RunContext(run_id=run_id, runs_root=tmp_path))
+
+    joined = "\n".join(msg for _, msg in logged)
+    assert "escalating run to Tier 2" in joined
+    assert "Bright Data (proxy, country=gb) fetching" in joined
+    assert "attempt 1/2 failed" in joined
+    assert "retrying" in joined
+    assert "succeeded on manomano.co.uk" in joined
+    assert "Tier 2 summary (brightdata/proxy): 1/1 succeeded (100.0%)" in joined
+    assert "top-secret-password-xyz" not in joined

@@ -41,7 +41,10 @@ from darkdata_scraper.extraction.rule_synthesizer import (
 from darkdata_scraper.models import ExtractionQAReport, FetchManifestRecord, RunSummary
 from darkdata_scraper.orchestrator.batch_runner import load_urls_from_txt, run_batch_fetch
 from darkdata_scraper.orchestrator.client import OrchestratorClient
-from darkdata_scraper.orchestrator.fallback import write_fallback_summary
+from darkdata_scraper.orchestrator.fallback import (
+    register_fallback_logger,
+    write_fallback_summary,
+)
 from darkdata_scraper.orchestrator.mock_client import MockOrchestratorClient
 
 RULES_DIR = PACKAGE_ROOT / "configs" / "rules"
@@ -475,6 +478,12 @@ class JobManager:
         if self.auth_store is not None:
             self.auth_store.update_run_record(run_ctx.run_id, status="running")
         self._append_log(job_id, "discover", f"Initialized run workspace: {run_ctx.run_id}")
+        register_fallback_logger(
+            run_ctx.run_id,
+            lambda msg, level="info": self._write_backend_only_log(
+                run_ctx.run_id, "fallback", msg, level=level  # type: ignore[arg-type]
+            ),
+        )
 
         cost_tracker = RunCostTracker(run_ctx)
         final_status = "failed"
@@ -638,6 +647,10 @@ class JobManager:
                         run_status=final_status,
                         sample_size=sample_size_for_cost,
                     )
+                except Exception:
+                    pass
+                try:
+                    write_fallback_summary(run_ctx)
                 except Exception:
                     pass
 
@@ -878,6 +891,12 @@ class JobManager:
             job_id,
             "discover",
             f"Initialized full pipeline run: {run_ctx.run_id} (mode={job.mode}, target_pdps={app_cfg.pdp_count}, url={job.url})",
+        )
+        register_fallback_logger(
+            run_ctx.run_id,
+            lambda msg, level="info": self._write_backend_only_log(
+                run_ctx.run_id, "fallback", msg, level=level  # type: ignore[arg-type]
+            ),
         )
         self._update_agent(
             job_id,

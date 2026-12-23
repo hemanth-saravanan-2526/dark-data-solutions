@@ -20,6 +20,7 @@ from darkdata_scraper.models import (
     SortResolution,
 )
 from darkdata_scraper.orchestrator.batch_runner import FetchClientProtocol
+from darkdata_scraper.orchestrator.fallback import emit_fallback_log
 
 
 def discover_pdp_links(
@@ -87,7 +88,11 @@ def discover_pdp_links(
         def _crawl_from_p1(resp_p1: Any):
             is_t2 = str(getattr(resp_p1, "strategy", "") or "").startswith("tier2_fallback:")
             if is_t2:
-                _emit("Tier 1 unavailable/blocked; using Tier 2 fallback (Bright Data) for this run")
+                emit_fallback_log(
+                    run_ctx.run_id,
+                    "Tier 1 unavailable/blocked; using Tier 2 fallback (Bright Data) for this run",
+                    level="info",
+                )
             s_res = resolve_sorted_url(input_url, resp_p1.text, settings)
             _emit(f"Sort resolved ({s_res.sort_source}): {s_res.resolved_url}")
             p_extra = 0
@@ -125,7 +130,11 @@ def discover_pdp_links(
             and hasattr(fetcher, "escalate_to_fallback")
             and fetcher.escalate_to_fallback(input_url)
         ):
-            _emit("Tier 1 returned 0 products on Page 1; escalating run to Tier 2 fallback (Bright Data)...")
+            emit_fallback_log(
+                run_ctx.run_id,
+                "Tier 1 returned 0 products on Page 1; escalating run to Tier 2 fallback (Bright Data)...",
+                level="warn",
+            )
             p1_t2_resp = fetcher.fetch_page(input_url, expected_text=expected_text)
             if p1_t2_resp.ok:
                 sort_res, crawl, pages_extra, used_t2 = _crawl_from_p1(p1_t2_resp)

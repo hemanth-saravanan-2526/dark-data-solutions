@@ -215,8 +215,8 @@ class BrightDataUnlockerClient:
             country or infer_country_from_url(url, self.config.default_country)
         ).strip().lower()
         if mode == "proxy":
-            return self._fetch_via_proxy(url, resolved_country)
-        return self._fetch_via_api(url, resolved_country)
+            return self._fetch_via_proxy(url, resolved_country, run_id)
+        return self._fetch_via_api(url, resolved_country, run_id)
 
     def _build_proxy_url(self, country: str) -> str:
         proxy_user = (self.config.username or "").strip()
@@ -228,8 +228,10 @@ class BrightDataUnlockerClient:
             f"@{self.config.proxy_host}:{self.config.proxy_port}"
         )
 
-    def _fetch_via_proxy(self, url: str, country: str) -> FetchResult:
+    def _fetch_via_proxy(self, url: str, country: str, run_id: str) -> FetchResult:
         strategy = "tier2_fallback:brightdata_proxy"
+        domain = domain_for_escalation(url)
+        short_url = url[:140]
         proxy_url = self._build_proxy_url(country)
         proxies = {"http": proxy_url, "https": proxy_url}
         verify_arg: bool | str = self.config.ca_cert if self.config.ca_cert else self.config.verify_ssl
@@ -237,6 +239,12 @@ class BrightDataUnlockerClient:
         last_error = "Bright Data proxy request failed"
         last_result = "service_error"
         last_status: int | None = None
+
+        emit_fallback_log(
+            run_id,
+            f"Bright Data (proxy, country={country}) fetching {short_url}",
+            level="info",
+        )
 
         for attempt in range(1, max_attempts + 1):
             t0 = time.monotonic()
@@ -255,6 +263,11 @@ class BrightDataUnlockerClient:
                 last_result = "timeout"
                 last_error = _sanitize_error(str(exc))
                 if attempt < max_attempts:
+                    emit_fallback_log(
+                        run_id,
+                        f"Bright Data (proxy) attempt {attempt}/{max_attempts} failed on {domain} (timeout); retrying in {self.config.retry_backoff_seconds:.0f}s...",
+                        level="warn",
+                    )
                     self.sleep_fn(max(0.0, self.config.retry_backoff_seconds))
                     continue
                 break
@@ -262,6 +275,11 @@ class BrightDataUnlockerClient:
                 last_result = "service_error"
                 last_error = _sanitize_error(str(exc))
                 if attempt < max_attempts:
+                    emit_fallback_log(
+                        run_id,
+                        f"Bright Data (proxy) attempt {attempt}/{max_attempts} failed on {domain} ({last_error}); retrying in {self.config.retry_backoff_seconds:.0f}s...",
+                        level="warn",
+                    )
                     self.sleep_fn(max(0.0, self.config.retry_backoff_seconds))
                     continue
                 break
@@ -271,6 +289,11 @@ class BrightDataUnlockerClient:
             last_status = status
 
             if status in {404, 410}:
+                emit_fallback_log(
+                    run_id,
+                    f"Bright Data (proxy) failed on {domain} (not_found: HTTP {status})",
+                    level="warn",
+                )
                 return FetchResult(
                     url=url,
                     ok=False,
@@ -287,6 +310,11 @@ class BrightDataUnlockerClient:
                 )
 
             if status in {401, 407}:
+                emit_fallback_log(
+                    run_id,
+                    f"Bright Data (proxy) failed on {domain} (unauthorized: HTTP {status})",
+                    level="warn",
+                )
                 return FetchResult(
                     url=url,
                     ok=False,
@@ -305,6 +333,11 @@ class BrightDataUnlockerClient:
                 last_result = "service_error"
                 last_error = f"Bright Data proxy HTTP {status}"
                 if attempt < max_attempts:
+                    emit_fallback_log(
+                        run_id,
+                        f"Bright Data (proxy) attempt {attempt}/{max_attempts} failed on {domain} (HTTP {status}); retrying in {self.config.retry_backoff_seconds:.0f}s...",
+                        level="warn",
+                    )
                     self.sleep_fn(max(0.0, self.config.retry_backoff_seconds))
                     continue
                 break
@@ -313,6 +346,11 @@ class BrightDataUnlockerClient:
             if 200 <= status < 400:
                 soft_blocked, sb_reason = is_soft_blocked_html(html, status)
                 if not soft_blocked:
+                    emit_fallback_log(
+                        run_id,
+                        f"Bright Data (proxy) succeeded on {domain} (HTTP {status}, {len(html):,} bytes, {tat_ms:.0f} ms, attempt {attempt}/{max_attempts})",
+                        level="info",
+                    )
                     return FetchResult(
                         url=url,
                         ok=True,
@@ -331,6 +369,11 @@ class BrightDataUnlockerClient:
                 last_result = "blocked"
                 last_error = f"soft_blocked:{sb_reason}"
                 if attempt < max_attempts:
+                    emit_fallback_log(
+                        run_id,
+                        f"Bright Data (proxy) attempt {attempt}/{max_attempts} failed on {domain} ({last_error}); retrying in {self.config.retry_backoff_seconds:.0f}s...",
+                        level="warn",
+                    )
                     self.sleep_fn(max(0.0, self.config.retry_backoff_seconds))
                     continue
                 break
@@ -342,6 +385,12 @@ class BrightDataUnlockerClient:
                 continue
             break
 
+        safe_err = _sanitize_error(last_error)
+        emit_fallback_log(
+            run_id,
+            f"Bright Data (proxy) failed on {domain} ({last_result}: {safe_err})",
+            level="warn",
+        )
         return FetchResult(
             url=url,
             ok=False,
@@ -351,12 +400,14 @@ class BrightDataUnlockerClient:
             http_status=last_status,
             upstream_status_code=last_status,
             service="brightdata_web_unlocker",
-            error=_sanitize_error(last_error),
+            error=safe_err,
             permanent_failure=False,
         )
 
-    def _fetch_via_api(self, url: str, country: str) -> FetchResult:
+    def _fetch_via_api(self, url: str, country: str, run_id: str) -> FetchResult:
         strategy = "tier2_fallback:brightdata_api"
+        domain = domain_for_escalation(url)
+        short_url = url[:140]
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.config.api_key or ''}",
@@ -375,6 +426,12 @@ class BrightDataUnlockerClient:
         last_http: int | None = None
         last_upstream: int | None = None
 
+        emit_fallback_log(
+            run_id,
+            f"Bright Data (api, country={country or '-'}) fetching {short_url}",
+            level="info",
+        )
+
         for attempt in range(1, max_attempts + 1):
             t0 = time.monotonic()
             try:
@@ -388,6 +445,11 @@ class BrightDataUnlockerClient:
                 last_result = "timeout"
                 last_error = _sanitize_error(str(exc))
                 if attempt < max_attempts:
+                    emit_fallback_log(
+                        run_id,
+                        f"Bright Data (api) attempt {attempt}/{max_attempts} failed on {domain} (timeout); retrying in {self.config.retry_backoff_seconds:.0f}s...",
+                        level="warn",
+                    )
                     self.sleep_fn(max(0.0, self.config.retry_backoff_seconds))
                     continue
                 break
@@ -395,6 +457,11 @@ class BrightDataUnlockerClient:
                 last_result = "service_error"
                 last_error = _sanitize_error(str(exc))
                 if attempt < max_attempts:
+                    emit_fallback_log(
+                        run_id,
+                        f"Bright Data (api) attempt {attempt}/{max_attempts} failed on {domain} ({last_error}); retrying in {self.config.retry_backoff_seconds:.0f}s...",
+                        level="warn",
+                    )
                     self.sleep_fn(max(0.0, self.config.retry_backoff_seconds))
                     continue
                 break
@@ -404,6 +471,11 @@ class BrightDataUnlockerClient:
             last_http = http_status
 
             if http_status in {401, 403}:
+                emit_fallback_log(
+                    run_id,
+                    f"Bright Data (api) failed on {domain} (unauthorized: HTTP {http_status})",
+                    level="warn",
+                )
                 return FetchResult(
                     url=url,
                     ok=False,
@@ -421,6 +493,11 @@ class BrightDataUnlockerClient:
                 last_result = "service_error"
                 last_error = f"Bright Data API HTTP {http_status}"
                 if attempt < max_attempts:
+                    emit_fallback_log(
+                        run_id,
+                        f"Bright Data (api) attempt {attempt}/{max_attempts} failed on {domain} (HTTP {http_status}); retrying in {self.config.retry_backoff_seconds:.0f}s...",
+                        level="warn",
+                    )
                     self.sleep_fn(max(0.0, self.config.retry_backoff_seconds))
                     continue
                 break
@@ -451,6 +528,11 @@ class BrightDataUnlockerClient:
 
             last_upstream = upstream_status
             if upstream_status in {404, 410}:
+                emit_fallback_log(
+                    run_id,
+                    f"Bright Data (api) failed on {domain} (not_found: HTTP {upstream_status})",
+                    level="warn",
+                )
                 return FetchResult(
                     url=url,
                     ok=False,
@@ -468,6 +550,11 @@ class BrightDataUnlockerClient:
 
             soft_blocked, sb_reason = is_soft_blocked_html(html, upstream_status)
             if not soft_blocked:
+                emit_fallback_log(
+                    run_id,
+                    f"Bright Data (api) succeeded on {domain} (HTTP {upstream_status}, {len(html):,} bytes, {tat_ms:.0f} ms, attempt {attempt}/{max_attempts})",
+                    level="info",
+                )
                 return FetchResult(
                     url=url,
                     ok=True,
@@ -487,10 +574,21 @@ class BrightDataUnlockerClient:
             last_result = "blocked"
             last_error = f"soft_blocked:{sb_reason}"
             if attempt < max_attempts:
+                emit_fallback_log(
+                    run_id,
+                    f"Bright Data (api) attempt {attempt}/{max_attempts} failed on {domain} ({last_error}); retrying in {self.config.retry_backoff_seconds:.0f}s...",
+                    level="warn",
+                )
                 self.sleep_fn(max(0.0, self.config.retry_backoff_seconds))
                 continue
             break
 
+        safe_err = _sanitize_error(last_error)
+        emit_fallback_log(
+            run_id,
+            f"Bright Data (api) failed on {domain} ({last_result}: {safe_err})",
+            level="warn",
+        )
         return FetchResult(
             url=url,
             ok=False,
@@ -500,7 +598,7 @@ class BrightDataUnlockerClient:
             http_status=last_http,
             upstream_status_code=last_upstream,
             service="brightdata_web_unlocker",
-            error=_sanitize_error(last_error),
+            error=safe_err,
             permanent_failure=False,
         )
 
@@ -525,6 +623,42 @@ class Tier2RunState:
 
 _REGISTRY_LOCK = threading.Lock()
 _RUN_STATES: dict[str, Tier2RunState] = {}
+_RUN_LOGGERS: dict[str, Callable[[str, str], None]] = {}
+
+
+def register_fallback_logger(
+    run_id: str,
+    log_fn: Callable[[str, str], None],
+) -> None:
+    """Register a backend-only log sink (message, level) for a run_id."""
+    base = normalize_base_run_id(run_id)
+    with _REGISTRY_LOCK:
+        if len(_RUN_LOGGERS) >= _MAX_REGISTRY_ENTRIES and base not in _RUN_LOGGERS:
+            oldest_key = next(iter(_RUN_LOGGERS))
+            _RUN_LOGGERS.pop(oldest_key, None)
+        _RUN_LOGGERS[base] = log_fn
+
+
+def emit_fallback_log(
+    run_id: str,
+    message: str,
+    level: str = "info",
+) -> None:
+    """Emit a credential-sanitized fallback log line to the run's backend log sink."""
+    safe_msg = _sanitize_error(message)
+    norm_level = (level or "info").lower()
+    if norm_level in {"warn", "warning", "error"}:
+        logger.warning("%s", safe_msg)
+    else:
+        logger.info("%s", safe_msg)
+    base = normalize_base_run_id(run_id)
+    with _REGISTRY_LOCK:
+        sink = _RUN_LOGGERS.get(base)
+    if sink is not None:
+        try:
+            sink(safe_msg, "warn" if norm_level == "warning" else norm_level)
+        except Exception:
+            pass
 
 
 def _get_or_create_locked(
@@ -648,20 +782,38 @@ def snapshot_fallback_summary(run_id: str) -> dict[str, Any] | None:
 
 
 def write_fallback_summary(run_ctx: RunContext) -> Path | None:
-    """Persist runs/<run_id>/fallback_summary.json and free in-memory run state."""
+    """Persist runs/<run_id>/fallback_summary.json, emit summary log, and free in-memory state."""
     base = normalize_base_run_id(run_ctx.run_id)
     with _REGISTRY_LOCK:
         state = _RUN_STATES.pop(base, None)
-    if state is None or (state.tier1_attempts == 0 and state.tier2_attempts == 0):
-        return None
-    run_ctx.ensure_dirs()
-    payload = _build_summary_dict(state)
-    target = run_ctx.fallback_summary_path
-    target.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    return target
+    try:
+        if state is None or (state.tier1_attempts == 0 and state.tier2_attempts == 0):
+            return None
+        run_ctx.ensure_dirs()
+        payload = _build_summary_dict(state)
+        if state.tier2_attempts > 0 or state.escalated_domains:
+            acc = payload["tier2_accuracy_pct"]
+            emit_fallback_log(
+                run_ctx.run_id,
+                (
+                    f"Tier 2 summary ({payload['tier2_provider']}/{payload['tier2_mode'] or 'auto'}): "
+                    f"{payload['tier2_success']}/{payload['tier2_attempts']} succeeded "
+                    f"({acc if acc is not None else 0}%), "
+                    f"cap_skips={payload['tier2_cap_skips']}, "
+                    f"escalated={payload['tier2_escalated_domains']}"
+                ),
+                level="info",
+            )
+        target = run_ctx.fallback_summary_path
+        target.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return target
+    finally:
+        with _REGISTRY_LOCK:
+            _RUN_LOGGERS.pop(base, None)
 
 
 def clear_all_run_states() -> None:
-    """Clear process-wide sticky fallback state (intended for test isolation)."""
+    """Clear process-wide sticky fallback state and log sinks (intended for test isolation)."""
     with _REGISTRY_LOCK:
         _RUN_STATES.clear()
+        _RUN_LOGGERS.clear()
