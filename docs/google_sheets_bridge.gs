@@ -86,7 +86,10 @@ function doPost(e) {
     var payload = JSON.parse(raw);
 
     var expectedSecret = _getSecret();
-    if (expectedSecret && String(payload.secret || '').trim() !== expectedSecret) {
+    if (!expectedSecret) {
+      return _jsonResponse({ ok: false, error: 'Bridge secret is not configured in Apps Script' });
+    }
+    if (String(payload.secret || '').trim() !== expectedSecret) {
       return _jsonResponse({ ok: false, error: 'Unauthorized: invalid bridge secret' });
     }
 

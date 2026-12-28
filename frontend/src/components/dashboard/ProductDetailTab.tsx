@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { safeHttpUrl } from '../../utils/safeUrl';
 import type { AttributeSpec, AuditedProduct, DashboardDataset } from '../../types';
 import {
   buildQuerySearchUrl,
@@ -437,7 +438,7 @@ export const ProductDetailTab: React.FC<ProductDetailTabProps> = ({
           </div>
 
           <a
-            href={product.url}
+            href={safeHttpUrl(product.url)}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-block shrink-0 whitespace-nowrap rounded-[4px] bg-[#ff7a00] px-4 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-[#e56d00]"
@@ -496,7 +497,7 @@ export const ProductDetailTab: React.FC<ProductDetailTabProps> = ({
                 <span className="text-[#4a5b6d]">
                   Captured from {meta.domain}, {meta.captured_date} &middot;{' '}
                   <a
-                    href={product.url}
+                    href={safeHttpUrl(product.url)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="font-semibold text-[#d36500] hover:underline"
@@ -712,7 +713,7 @@ export const ProductDetailTab: React.FC<ProductDetailTabProps> = ({
                         {' '}
                         &middot;{' '}
                         <a
-                          href={searchPreview.searchUrl}
+                          href={safeHttpUrl(searchPreview.searchUrl)}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="font-semibold text-[#d36500] hover:underline"

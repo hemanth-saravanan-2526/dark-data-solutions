@@ -13,6 +13,7 @@ import requests
 from bs4 import BeautifulSoup, Tag
 
 from darkdata_scraper.config import RunContext
+from darkdata_scraper.security import sanitize_svg_bytes, validate_public_http_url
 
 _IMAGE_EXT_BY_CTYPE = {
     "image/png": "png",
@@ -193,15 +194,14 @@ def _find_logo_candidates(html: str, base_url: str, domain_hint: str) -> tuple[l
                     or any(tok in svg_blob for tok in brand_tokens)
                 )
                 if looks_like_brand_svg and len(svg.find_all(["path", "polygon", "rect", "circle", "text", "g"])) >= 1:
-                    # Strip any embedded scripts inside SVG for safety
-                    for bad in svg.find_all("script"):
-                        bad.decompose()
                     if not svg.get("xmlns"):
                         svg["xmlns"] = "http://www.w3.org/2000/svg"
                     raw_svg = str(svg)
                     if len(raw_svg) <= 250_000:
-                        inline_svg = raw_svg
-                        break
+                        cleaned_bytes = sanitize_svg_bytes(raw_svg.encode("utf-8"))
+                        if cleaned_bytes is not None:
+                            inline_svg = cleaned_bytes.decode("utf-8", errors="replace")
+                            break
 
     # 4. Icon links as reliable raster fallback (apple-touch-icon, high-res icon)
     for rel_key in ("apple-touch-icon", "apple-touch-icon-precomposed", "icon", "shortcut icon"):
@@ -244,30 +244,50 @@ def _collect_html_samples(run_ctx: RunContext, max_samples: int = 3) -> list[tup
 
 
 def _download_image(url: str, timeout_seconds: float = 8.0) -> tuple[bytes, str] | None:
-    try:
-        resp = requests.get(
-            url,
-            timeout=timeout_seconds,
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36",
-                "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
-            },
-        )
-    except requests.RequestException:
-        return None
-    if resp.status_code != 200 or not resp.content or len(resp.content) > 2 * 1024 * 1024:
+    current_url = url
+    resp: requests.Response | None = None
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36",
+        "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+    }
+    for _ in range(4):
+        ok_url, _ = validate_public_http_url(current_url, resolve_dns=True, fail_on_dns_error=True)
+        if not ok_url:
+            return None
+        try:
+            resp = requests.get(
+                current_url,
+                timeout=timeout_seconds,
+                headers=headers,
+                allow_redirects=False,
+            )
+        except requests.RequestException:
+            return None
+        if resp.status_code in {301, 302, 303, 307, 308}:
+            location = resp.headers.get("Location")
+            if not location:
+                return None
+            current_url = urljoin(current_url, location)
+            continue
+        break
+
+    if resp is None or resp.status_code != 200 or not resp.content or len(resp.content) > 2 * 1024 * 1024:
         return None
     ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
     ext = _IMAGE_EXT_BY_CTYPE.get(ctype)
     if ext is None:
-        path_ext = Path(urlparse(url).path).suffix.lower().lstrip(".")
+        path_ext = Path(urlparse(current_url).path).suffix.lower().lstrip(".")
         if path_ext in {"png", "svg", "jpg", "jpeg", "webp", "ico"}:
             ext = "jpg" if path_ext == "jpeg" else path_ext
     if ext is None:
         return None
-    if ext == "svg" and b"<svg" not in resp.content.lower():
-        return None
-    return resp.content, ext
+    content = resp.content
+    if ext == "svg":
+        cleaned = sanitize_svg_bytes(content)
+        if cleaned is None:
+            return None
+        content = cleaned
+    return content, ext
 
 
 def extract_and_cache_retailer_logo(

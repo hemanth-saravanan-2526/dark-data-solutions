@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { safeHttpUrl } from '../../utils/safeUrl';
 import type { AttributeSpec, AuditedProduct, DashboardDataset } from '../../types';
 import {
   buildBrandGroups,
@@ -166,7 +167,7 @@ export const DataCoverageTab: React.FC<DataCoverageTabProps> = ({
                         {p.name} &rsaquo;
                       </button>{' '}
                       <a
-                        href={p.url}
+                        href={safeHttpUrl(p.url)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="whitespace-nowrap text-[12px] text-[#4a5b6d] hover:text-[#ff7a00] hover:underline"
@@ -272,7 +273,7 @@ export const DataCoverageTab: React.FC<DataCoverageTabProps> = ({
                         {p.name} &rsaquo;
                       </button>{' '}
                       <a
-                        href={p.url}
+                        href={safeHttpUrl(p.url)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="whitespace-nowrap text-[12px] text-[#4a5b6d] hover:text-[#ff7a00] hover:underline"

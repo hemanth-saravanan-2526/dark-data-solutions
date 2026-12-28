@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { safeHttpUrl } from '../utils/safeUrl';
 import {
   AlertTriangle,
   Building2,
@@ -848,7 +849,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                           <div className="font-medium text-black">{u.email || '—'}</div>
                           {u.company_website && (
                             <a
-                              href={u.company_website}
+                              href={safeHttpUrl(u.company_website)}
                               target="_blank"
                               rel="noreferrer"
                               className="inline-flex items-center gap-1 text-[11.5px] text-[#4a5b6d] hover:text-[#ff7a00]"
@@ -1237,7 +1238,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                             {item.retailer_name || item.domain}
                           </div>
                           <a
-                            href={item.input_url}
+                            href={safeHttpUrl(item.input_url)}
                             target="_blank"
                             rel="noreferrer"
                             className="inline-flex max-w-[280px] items-center gap-1 truncate text-[11.5px] text-[#d36500] hover:underline"

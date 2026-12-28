@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { safeHttpUrl } from '../utils/safeUrl';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertCircle,
@@ -218,7 +219,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <>
                     <span>·</span>
                     <a
-                      href={meta.input_url}
+                      href={safeHttpUrl(meta.input_url)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 font-semibold text-[#d36500] hover:underline"

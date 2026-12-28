@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { safeHttpUrl } from '../../utils/safeUrl';
 import type { AuditedProduct, DashboardDataset, SearchQueryResult } from '../../types';
 import {
   buildQuerySearchUrl,
@@ -176,7 +177,7 @@ export const SearchDiscoveryTab: React.FC<SearchDiscoveryTabProps> = ({
           <div className="flex items-center gap-2">
             {searchUrl && (
               <a
-                href={searchUrl}
+                href={safeHttpUrl(searchUrl)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-[12.5px] font-medium text-[#d36500] hover:underline whitespace-nowrap"
@@ -226,7 +227,7 @@ export const SearchDiscoveryTab: React.FC<SearchDiscoveryTabProps> = ({
                           {prod.name} &rsaquo;
                         </button>{' '}
                         <a
-                          href={prod.url}
+                          href={safeHttpUrl(prod.url)}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="whitespace-nowrap text-[12px] text-[#4a5b6d] hover:text-[#ff7a00] hover:underline"

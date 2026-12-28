@@ -735,6 +735,15 @@
       } catch {}
     }
 
+    function safeUrl(raw) {
+      try {
+        const u = new URL(String(raw || "").trim());
+        return (u.protocol === "http:" || u.protocol === "https:") ? u.toString() : "";
+      } catch {
+        return "";
+      }
+    }
+
     async function openRun(runId) {
       const detail = await fetchJson(`/api/runs/${encodeURIComponent(runId)}`);
       renderRunOutput(detail);
@@ -936,7 +945,7 @@
       document.getElementById("manifest-table").innerHTML = "<tr><th>URL</th><th>Result</th><th>Strategy</th><th>Attempts</th><th>Latency</th><th>Size</th></tr>" +
         manifest.map((m) => `
           <tr>
-            <td style="max-width:440px;word-break:break-all"><a href="${esc(m.url)}" target="_blank" rel="noopener">${esc(m.url)}</a></td>
+            <td style="max-width:440px;word-break:break-all"><a href="${esc(safeUrl(m.url))}" target="_blank" rel="noopener">${esc(m.url)}</a></td>
             <td><span class="badge ${m.ok ? "b-done" : "b-failed"}">${esc(m.agent_result)}</span></td>
             <td style="font-family:monospace;font-size:12px">${esc(m.strategy || "—")}</td>
             <td>${esc(m.attempts)}</td>
@@ -950,7 +959,7 @@
       document.getElementById("m-title").textContent = `${p.brand ? p.brand + " · " : ""}${p.product_name || p.title || p.source_url}`;
       document.getElementById("m-meta").innerHTML =
         `Sample #${esc(p.sample_index ?? "—")} · Rank ${esc(p.rank ?? "—")} (${esc(p.segment || "—")}) · SKU <code>${esc(p.sku || "—")}</code> · ` +
-        `<a href="${esc(p.source_url)}" target="_blank" rel="noopener">Open Product Page &#8599;</a>`;
+        `<a href="${esc(safeUrl(p.source_url))}" target="_blank" rel="noopener">Open Product Page &#8599;</a>`;
 
       const img = document.getElementById("m-img");
       img.src = p.primary_image_url || "";

@@ -124,8 +124,14 @@ def _normalize_website(website: str) -> str:
 class AuthStore:
     """Thread-safe SQLite repository for users, sessions, runs ownership, and Team Delivery Queue."""
 
-    def __init__(self, db_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        db_path: Path | None = None,
+        *,
+        require_admin_password: bool = False,
+    ) -> None:
         load_local_env()
+        self._require_admin_password = require_admin_password
         env_db = (os.environ.get("AUTH_DB_PATH") or "").strip()
         resolved = db_path or (Path(env_db) if env_db else (Path.cwd() / "data" / "portal.db"))
         self.db_path = resolved.resolve()
@@ -222,17 +228,20 @@ class AuthStore:
         admin_user = (os.environ.get("ADMIN_USERNAME") or "admin").strip() or "admin"
         admin_pass = (os.environ.get("ADMIN_PASSWORD") or "").strip()
         if not admin_pass:
-            # Safe fallback only when env omits ADMIN_PASSWORD; still allow local tests to set env explicitly.
-            admin_pass = "Admin@DarkData2026"
+            if self._require_admin_password:
+                raise RuntimeError(
+                    "ADMIN_PASSWORD must be set in .env when authentication is enabled."
+                )
 
         now_iso = _utc_now_iso()
-        pw_hash = hash_password(admin_pass)
         with self._lock:
             row = self._conn.execute(
                 "SELECT id, user_id, password_hash FROM users WHERE user_id_lower = ? OR role = 'admin' LIMIT 1",
                 (admin_user.lower(),),
             ).fetchone()
             if row is None:
+                effective_pw = admin_pass or secrets.token_urlsafe(18)
+                pw_hash = hash_password(effective_pw)
                 self._conn.execute(
                     """
                     INSERT INTO users (
@@ -243,7 +252,8 @@ class AuthStore:
                     """,
                     (admin_user, admin_user.lower(), pw_hash, now_iso),
                 )
-            else:
+            elif admin_pass:
+                pw_hash = hash_password(admin_pass)
                 if row["user_id"] != admin_user or not verify_password(admin_pass, row["password_hash"]):
                     self._conn.execute(
                         """
@@ -324,6 +334,7 @@ class AuthStore:
                 "INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
                 (token_hash, row["user_id"], now_iso, expires_iso),
             )
+            self._conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now_iso,))
             self._conn.commit()
             updated = self._conn.execute("SELECT * FROM users WHERE id = ?", (row["id"],)).fetchone()
             return self._row_to_user_dict_locked(updated), raw_token

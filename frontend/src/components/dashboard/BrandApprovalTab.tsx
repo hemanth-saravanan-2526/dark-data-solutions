@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { safeHttpUrl } from '../../utils/safeUrl';
 import { Check, CheckCircle2, ExternalLink, History, ShieldCheck, XCircle } from 'lucide-react';
 import type {
   ApprovalUpdatePayload,
@@ -256,7 +257,7 @@ export const BrandApprovalTab: React.FC<BrandApprovalTabProps> = ({
 
                   {item.url && (
                     <a
-                      href={item.url}
+                      href={safeHttpUrl(item.url)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex shrink-0 items-center gap-1 rounded-[5px] border border-[#e5e5e5] bg-[#f8f8f8] px-3 py-1.5 text-[11px] font-semibold text-[#4a5b6d] hover:text-black"

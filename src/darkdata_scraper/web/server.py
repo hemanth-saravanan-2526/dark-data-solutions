@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import threading
@@ -24,6 +25,7 @@ from darkdata_scraper.config import (
     load_app_config,
 )
 from darkdata_scraper.orchestrator.client import OrchestratorClient
+from darkdata_scraper.security import validate_public_http_url
 from darkdata_scraper.web.auth_store import AuthStore
 from darkdata_scraper.web.email_service import EmailService
 from darkdata_scraper.web.job_manager import RULES_DIR, JobManager, QuotaExceededError
@@ -32,6 +34,11 @@ from darkdata_scraper.web.sheets_sync import GoogleSheetsSyncService
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 STATIC_INDEX_PATH = STATIC_DIR / "index.html"
 STATIC_DIST_DIR = STATIC_DIR / "dist"
+logger = logging.getLogger(__name__)
+_MAX_POST_BODY_BYTES = 1 * 1024 * 1024
+_LOGIN_RATE_LIMIT = 10
+_LOGIN_IP_RATE_LIMIT = 30
+_LOGIN_RATE_WINDOW_SECONDS = 900
 
 _STATIC_MIME_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -283,18 +290,32 @@ def _is_personal_email_domain(email: str) -> bool:
     return domain.startswith(("yahoo.", "hotmail."))
 
 
+def _trusted_proxy_ips() -> set[str]:
+    ips = {"127.0.0.1", "::1", "localhost"}
+    raw = (os.environ.get("TRUSTED_PROXY_IPS") or "").strip()
+    if raw:
+        ips.update(tok.strip() for tok in raw.split(",") if tok.strip())
+    return ips
+
+
 def _extract_client_ip(headers: dict[str, str] | None, fallback_ip: str = "local") -> str:
-    if headers:
+    remote = (fallback_ip or "local").strip() or "local"
+    if headers and remote in _trusted_proxy_ips():
         for k, v in headers.items():
             if k.lower() == "x-forwarded-for" and v:
                 first = v.split(",")[0].strip()
                 if first:
                     return first
-    return (fallback_ip or "local").strip() or "local"
+    return remote
 
 
 def _format_email_sent_stamp() -> str:
     return datetime.now(timezone.utc).strftime("Sent · %d %b %Y %H:%M UTC")
+
+
+def _allowed_portal_hosts() -> set[str]:
+    raw = (os.environ.get("ALLOWED_PORTAL_HOSTS") or "").strip()
+    return {h.strip().lower() for h in raw.split(",") if h.strip()}
 
 
 def _resolve_portal_url(headers: dict[str, str] | None, configured_url: str = "") -> str:
@@ -303,16 +324,26 @@ def _resolve_portal_url(headers: dict[str, str] | None, configured_url: str = ""
     if not headers:
         return ""
     lowered = {k.lower(): v for k, v in headers.items() if v}
-    origin = (lowered.get("origin") or "").strip().rstrip("/")
-    if origin.startswith(("http://", "https://")):
-        return origin
-    host = (lowered.get("x-forwarded-host") or lowered.get("host") or "").strip()
+    host = (lowered.get("host") or "").strip()
     if not host:
         return ""
-    proto = (lowered.get("x-forwarded-proto") or "").strip().lower()
-    if proto not in {"http", "https"}:
-        proto = "http" if host.startswith(("127.0.0.1", "localhost")) else "https"
-    return f"{proto}://{host}".rstrip("/")
+    host_only = host.split(":", 1)[0].strip().lower()
+    allowed = _allowed_portal_hosts()
+    if host_only in {"127.0.0.1", "localhost"}:
+        return f"http://{host}".rstrip("/")
+    if host_only in allowed:
+        return f"https://{host}".rstrip("/")
+    return ""
+
+
+def _is_https_request(headers: dict[str, str] | None, portal_public_url: str = "") -> bool:
+    if portal_public_url and portal_public_url.strip().lower().startswith("https://"):
+        return True
+    if headers:
+        for k, v in headers.items():
+            if k.lower() == "x-forwarded-proto" and (v or "").split(",")[0].strip().lower() == "https":
+                return True
+    return False
 
 
 def _extract_session_token(headers: dict[str, str] | None) -> str | None:
@@ -334,9 +365,15 @@ def _extract_session_token(headers: dict[str, str] | None) -> str | None:
     return morsel.value if morsel else None
 
 
-def _session_cookie_header(token: str, max_age: int = _SESSION_MAX_AGE) -> str:
+def _session_cookie_header(
+    token: str,
+    max_age: int = _SESSION_MAX_AGE,
+    *,
+    secure: bool = False,
+) -> str:
+    suffix = "; Secure" if secure else ""
     return (
-        f"{_SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}"
+        f"{_SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{suffix}"
     )
 
 
@@ -361,7 +398,10 @@ class WebApp:
             resolved_db = Path(os.environ["AUTH_DB_PATH"])
         else:
             resolved_db = self.runs_root.parent / "data" / "portal.db"
-        self.auth_store = AuthStore(db_path=resolved_db)
+        self.auth_store = AuthStore(
+            db_path=resolved_db,
+            require_admin_password=require_auth,
+        )
         self.sheets_sync = GoogleSheetsSyncService(self.auth_store)
         self.email_service = EmailService(sheets_client=self.sheets_sync.client)
         if start_sheets_worker:
@@ -373,6 +413,8 @@ class WebApp:
         )
         self._signup_lock = threading.Lock()
         self._signup_attempts: dict[str, list[float]] = {}
+        self._login_lock = threading.Lock()
+        self._login_attempts: dict[str, list[float]] = {}
         self._bg_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="portal-bg")
         self._bg_futures_lock = threading.Lock()
         self._bg_futures: set[Future[Any]] = set()
@@ -430,6 +472,36 @@ class WebApp:
             recent.append(now)
             self._signup_attempts[client_ip] = recent
             return True
+
+    def _is_login_rate_limited(self, client_ip: str, user_id: str) -> bool:
+        now = time.monotonic()
+        cutoff = now - _LOGIN_RATE_WINDOW_SECONDS
+        user_key = f"u:{client_ip}:{user_id.lower()}"
+        ip_key = f"ip:{client_ip}"
+        with self._login_lock:
+            u_recent = [ts for ts in self._login_attempts.get(user_key, []) if ts > cutoff]
+            i_recent = [ts for ts in self._login_attempts.get(ip_key, []) if ts > cutoff]
+            self._login_attempts[user_key] = u_recent
+            self._login_attempts[ip_key] = i_recent
+            return len(u_recent) >= _LOGIN_RATE_LIMIT or len(i_recent) >= _LOGIN_IP_RATE_LIMIT
+
+    def _record_login_failure(self, client_ip: str, user_id: str) -> None:
+        now = time.monotonic()
+        cutoff = now - _LOGIN_RATE_WINDOW_SECONDS
+        user_key = f"u:{client_ip}:{user_id.lower()}"
+        ip_key = f"ip:{client_ip}"
+        with self._login_lock:
+            u_recent = [ts for ts in self._login_attempts.get(user_key, []) if ts > cutoff]
+            i_recent = [ts for ts in self._login_attempts.get(ip_key, []) if ts > cutoff]
+            u_recent.append(now)
+            i_recent.append(now)
+            self._login_attempts[user_key] = u_recent
+            self._login_attempts[ip_key] = i_recent
+
+    def _clear_login_failures(self, client_ip: str, user_id: str) -> None:
+        user_key = f"u:{client_ip}:{user_id.lower()}"
+        with self._login_lock:
+            self._login_attempts.pop(user_key, None)
 
     def _current_user(self, headers: dict[str, str] | None) -> dict[str, Any] | None:
         token = _extract_session_token(headers)
@@ -514,6 +586,10 @@ class WebApp:
             )
 
         if path == "/api/health":
+            if self.require_auth:
+                caller = self._current_user(headers)
+                if caller is None or caller["role"] != "admin":
+                    return _json_response(HTTPStatus.OK, {"ok": True})
             orch_cfg = OrchestratorConfig(health_timeout_seconds=2.5)
             orch_status: dict[str, Any] = {
                 "ok": False,
@@ -524,7 +600,8 @@ class WebApp:
                 health = OrchestratorClient(orch_cfg).health_check()
                 orch_status.update(health.model_dump())
             except Exception as exc:
-                orch_status["error"] = str(exc)
+                logger.warning("Health check failed: %s", exc)
+                orch_status["error"] = f"Health check failed ({type(exc).__name__})"
             llm_cfg = LLMConfig()
             llm_status = {
                 "configured": llm_cfg.configured,
@@ -629,7 +706,7 @@ class WebApp:
             if not self._can_access_run(run_id, user):
                 return _json_response(HTTPStatus.FORBIDDEN, {"error": "Access denied to this report"})
             target = (self.runs_root / run_id / filename).resolve()
-            if not str(target).startswith(str(self.runs_root)) or not target.exists():
+            if not target.is_relative_to(self.runs_root) or not target.exists():
                 return _json_response(HTTPStatus.NOT_FOUND, {"error": "File not found"})
             return (
                 HTTPStatus.OK,
@@ -648,7 +725,7 @@ class WebApp:
             if not self._can_access_run(run_id, user):
                 return _json_response(HTTPStatus.FORBIDDEN, {"error": "Access denied to this workbook"})
             target = (self.runs_root / run_id / "workbooks" / wb_name).resolve()
-            if not str(target).startswith(str(self.runs_root)) or not target.exists():
+            if not target.is_relative_to(self.runs_root) or not target.exists():
                 return _json_response(HTTPStatus.NOT_FOUND, {"error": "Workbook not found"})
             return (
                 HTTPStatus.OK,
@@ -690,7 +767,13 @@ class WebApp:
             if logo_path is None or not logo_path.exists():
                 return _json_response(HTTPStatus.NOT_FOUND, {"error": "Retailer logo not available"})
             mime = _LOGO_MIME_TYPES.get(logo_path.suffix.lower(), "application/octet-stream")
-            return (HTTPStatus.OK, mime, logo_path.read_bytes(), {"Cache-Control": "public, max-age=3600"})
+            logo_headers = {
+                "Cache-Control": "public, max-age=3600",
+                "X-Content-Type-Options": "nosniff",
+            }
+            if mime == "image/svg+xml":
+                logo_headers["Content-Security-Policy"] = "sandbox; default-src 'none'"
+            return (HTTPStatus.OK, mime, logo_path.read_bytes(), logo_headers)
 
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "dashboard-data":
             user, err = self._require_user(headers)
@@ -786,13 +869,25 @@ class WebApp:
         if path == "/api/auth/login":
             uid = str(body.get("user_id") or "").strip()
             pw = str(body.get("password") or "")
+            resolved_ip = _extract_client_ip(headers, client_ip)
+            if self._is_login_rate_limited(resolved_ip, uid):
+                return _json_response(
+                    HTTPStatus.TOO_MANY_REQUESTS,
+                    {
+                        "error": "Too many failed login attempts. Please wait a few minutes and try again.",
+                        "code": "RATE_LIMITED",
+                    },
+                )
             res = self.auth_store.authenticate(uid, pw)
             if res is None:
+                self._record_login_failure(resolved_ip, uid)
                 return _json_response(
                     HTTPStatus.UNAUTHORIZED,
                     {"error": "Invalid User ID or password."},
                 )
+            self._clear_login_failures(resolved_ip, uid)
             user_dict, token = res
+            is_https = _is_https_request(headers, self.email_service.config.portal_public_url)
             return _json_response(
                 HTTPStatus.OK,
                 {
@@ -800,16 +895,17 @@ class WebApp:
                     "user": user_dict,
                     "support_contact_email": (os.environ.get("SUPPORT_CONTACT_EMAIL") or "").strip(),
                 },
-                extra_headers={"Set-Cookie": _session_cookie_header(token)},
+                extra_headers={"Set-Cookie": _session_cookie_header(token, secure=is_https)},
             )
 
         if path == "/api/auth/logout":
             token = _extract_session_token(headers)
             self.auth_store.logout_session(token)
+            is_https = _is_https_request(headers, self.email_service.config.portal_public_url)
             return _json_response(
                 HTTPStatus.OK,
                 {"ok": True},
-                extra_headers={"Set-Cookie": _session_cookie_header("", max_age=0)},
+                extra_headers={"Set-Cookie": _session_cookie_header("", max_age=0, secure=is_https)},
             )
 
         if path == "/api/auth/signup":
@@ -1217,6 +1313,14 @@ class WebApp:
             mode_override = body.get("mode")
             if mode_override is not None and mode_override not in {"live", "mock"}:
                 return _json_response(HTTPStatus.BAD_REQUEST, {"error": "mode must be live or mock"})
+            url_ok, url_reason = validate_public_http_url(
+                url, resolve_dns=(mode_override != "mock"), fail_on_dns_error=False
+            )
+            if not url_ok:
+                return _json_response(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": f"Only public http:// or https:// website URLs are allowed. ({url_reason})"},
+                )
             run_id = body.get("run_id") or None
             try:
                 job = self.job_manager.start_full_pipeline_job(
@@ -1247,6 +1351,14 @@ class WebApp:
             mode = body.get("mode") or "live"
             if mode not in {"live", "mock"}:
                 return _json_response(HTTPStatus.BAD_REQUEST, {"error": "mode must be live or mock"})
+            url_ok, url_reason = validate_public_http_url(
+                url, resolve_dns=(mode != "mock"), fail_on_dns_error=False
+            )
+            if not url_ok:
+                return _json_response(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": f"Only public http:// or https:// website URLs are allowed. ({url_reason})"},
+                )
 
             rules = str(body.get("rules") or "apparel_outerwear.yaml")
             run_id = body.get("run_id") or None
@@ -1309,7 +1421,8 @@ class WebApp:
             except (ValueError, FileNotFoundError) as exc:
                 return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except Exception as exc:
-                return _json_response(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
+                logger.warning("Rule synthesis failed for %s: %s", run_id, exc)
+                return _json_response(HTTPStatus.BAD_GATEWAY, {"error": "Rule synthesis failed."})
             return _json_response(
                 HTTPStatus.OK,
                 {
@@ -1396,7 +1509,11 @@ class WebApp:
             except RuntimeError as exc:
                 return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except Exception as exc:
-                return _json_response(HTTPStatus.BAD_GATEWAY, {"error": f"Translation failed: {exc}"})
+                logger.warning("Translation failed for %s: %s", run_id, exc)
+                return _json_response(
+                    HTTPStatus.BAD_GATEWAY,
+                    {"error": "Translation failed. Please try again or contact support."},
+                )
 
             payload = translated_ds.model_dump(by_alias=True)
             if isinstance(payload.get("meta"), dict) and not payload["meta"].get("retailer_logo_url"):
@@ -1440,6 +1557,14 @@ def create_server(
             self.send_header("Content-Length", str(len(body)))
             if "Cache-Control" not in extra:
                 self.send_header("Cache-Control", "no-store")
+            if "X-Content-Type-Options" not in extra:
+                self.send_header("X-Content-Type-Options", "nosniff")
+            if "X-Frame-Options" not in extra:
+                self.send_header("X-Frame-Options", "DENY")
+            if "Referrer-Policy" not in extra:
+                self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+            if "Permissions-Policy" not in extra:
+                self.send_header("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
             for k, v in extra.items():
                 self.send_header(k, v)
             self.end_headers()
@@ -1449,7 +1574,19 @@ def create_server(
             self._write(app.handle_get(self.path, headers=self._req_headers()))
 
         def do_POST(self) -> None:  # noqa: N802
-            length = int(self.headers.get("Content-Length", "0") or 0)
+            try:
+                length = int(self.headers.get("Content-Length", "0") or 0)
+            except ValueError:
+                self._write(_json_response(HTTPStatus.BAD_REQUEST, {"error": "Invalid Content-Length header."}))
+                return
+            if length < 0 or length > _MAX_POST_BODY_BYTES:
+                self._write(
+                    _json_response(
+                        HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                        {"error": "Request body exceeds maximum allowed size (1 MB)."},
+                    )
+                )
+                return
             raw_body = self.rfile.read(length) if length > 0 else b""
             remote_ip = self.client_address[0] if self.client_address else "local"
             self._write(

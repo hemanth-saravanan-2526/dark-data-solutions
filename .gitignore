@@ -12,8 +12,19 @@ __pycache__/
 dist/
 build/
 
-# Environment secrets
+# Environment secrets & sensitive local files
 .env
+.env.*
+!.env.example
+*.log
+*.db
+*.sqlite
+*.sqlite3
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
 
 # IDE & internal reference/runtime folders
 .vscode/
