@@ -113,6 +113,21 @@ class SamplingSkipRecord(BaseModel):
     reason: str
 
 
+class CategoryPollutionSummary(BaseModel):
+    """Full-catalog category relevance & pollution summary computed during Stage 1."""
+
+    category_label: str
+    core_types: list[str] = Field(default_factory=list)
+    total_catalog_items: int = 0
+    non_core_count: int = 0
+    pollution_pct: float = 0.0
+    threshold_pct: float = 10.0
+    is_major_finding: bool = False
+    filtering_applied: bool = True
+    top_non_core_types: list[dict[str, Any]] = Field(default_factory=list)
+    examples: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class SamplingAuditReport(BaseModel):
     """Full audit log of N, C, 25 targets, picks, and skips (Rule 6)."""
 
@@ -129,6 +144,7 @@ class SamplingAuditReport(BaseModel):
     targets: list[TargetSlot] = Field(default_factory=list)
     picks: list[SamplingPickRecord] = Field(default_factory=list)
     skips: list[SamplingSkipRecord] = Field(default_factory=list)
+    category_pollution: CategoryPollutionSummary | None = None
 
 
 class RejectedUrl(BaseModel):
@@ -155,6 +171,7 @@ class DiscoveryResult(BaseModel):
     filter_facets_count: int
     sampled_products: list[SampledProductMeta] = Field(default_factory=list)
     listing_filters: list[ListingFilterFacet] = Field(default_factory=list)
+    category_pollution: CategoryPollutionSummary | None = None
 
 
 class OrchestratorHealth(BaseModel):

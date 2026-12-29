@@ -961,6 +961,9 @@ class JobManager:
                 core_product_types=job.core_product_types or None,
                 pdp_verifier_client=fetch_client,
                 on_event=_on_discover_event,
+                llm_config=LLMConfig() if job.mode != "mock" else None,
+                cost_tracker=cost_tracker if job.mode != "mock" else None,
+                enable_auto_category_relevance=app_cfg.enable_auto_category_relevance if job.mode != "mock" else False,
             )
             if discovery_res.sampled_count == 0:
                 raise RuntimeError(

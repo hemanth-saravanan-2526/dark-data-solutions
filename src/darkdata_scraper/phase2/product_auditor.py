@@ -56,7 +56,8 @@ STRICT GROUNDING RULES (NEVER HALLUCINATE):
 3. If an attribute's `applicability_note` excludes this product's subtype (e.g. laptop fit on a clutch), set `today[attr].st = "nap"`, `after[attr].nap = true`, `after[attr].nba = false`, `after[attr].v = "Not applicable"`.
 4. If a filter value carries zero information (flagged in zero_info_specs, e.g., same dummy string across >80% of items), mark `today[attr].st = "page"` or `"na"` rather than `"filter"`.
 5. Keep `ev` short, factual, and verbatim from the PDP.
-6. For EVERY attribute in `filter_attrs` (which already exists as a storefront filter on the category page), whenever the product has a known value (and it is not listed in `zero_info_specs`), you MUST set `today[attr].st = "filter"` rather than `"page"` or `"name"`."""
+6. For EVERY attribute in `filter_attrs` (which already exists as a storefront filter on the category page), whenever the product has a known value (and it is not listed in `zero_info_specs`), you MUST set `today[attr].st = "filter"` rather than `"page"` or `"name"`.
+7. Determine `"subtype"` strictly from the product's primary identity in `product_name`/title and main description — NEVER from an included accessory (e.g., "includes battery charger" does NOT make a lawnmower "Battery chargers") or a mis-tagged `retailer_product_type`/breadcrumb. If `retailer_product_type` clearly contradicts `product_name`, assign the true subtype from `product_name` and record the mismatch in both `"issues"` and `"fixes"`."""
 
 
 def _detect_zero_info_specs(products: list[dict[str, Any]]) -> list[str]:
@@ -391,12 +392,39 @@ def audit_and_enrich_products(
         col_str = p_raw.get("colour") or (", ".join(avail_cols[:4]) if avail_cols else None)
         subtype = str(llm_item.get("subtype") or p_raw.get("retailer_product_type") or "Other").strip()
 
+        brand_val = str(p_raw.get("brand") or "").strip()
+        _bad_brands = {"unbranded", "generic", "n/a", "na", "none", "unknown", "-", "need brand approval", "not applicable"}
+        if not brand_val or brand_val.lower() in _bad_brands:
+            for attr_k in ("Brand", "brand"):
+                a_br = after_map.get(attr_k)
+                t_br = today_map.get(attr_k)
+                for cand_br in (a_br.v if a_br and not a_br.nba and not a_br.nap else "", t_br.ev if t_br else ""):
+                    cb = str(cand_br or "").strip()
+                    if cb and len(cb) <= 60 and cb.lower() not in _bad_brands:
+                        brand_val = cb
+                        break
+                if brand_val and brand_val.lower() not in _bad_brands:
+                    break
+        if not brand_val or brand_val.lower() in _bad_brands:
+            _br_keys = {"brand", "brand name", "manufacturer", "manufacturer name", "make", "designer", "marke", "marca", "marque", "merk"}
+            for pair in p_raw.get("kv_pairs") or []:
+                if "=" not in str(pair):
+                    continue
+                kp, vp = str(pair).split("=", 1)
+                if kp.strip().lower() in _br_keys:
+                    cv = vp.strip()
+                    if cv and len(cv) <= 60 and cv.lower() not in _bad_brands:
+                        brand_val = cv
+                        break
+        if brand_val.lower() in _bad_brands:
+            brand_val = ""
+
         prod = AuditedProduct(
             n=n,
             rank=p_raw.get("rank") or p_raw.get("sample_index") or n,
             seg=str(p_raw.get("segment") or "Long tail"),
             sku=p_raw.get("sku"),
-            brand=str(p_raw.get("brand") or ""),
+            brand=brand_val,
             name=str(p_raw.get("product_name") or p_raw.get("title") or p_raw.get("source_url")),
             price=p_raw.get("price"),
             original_price=p_raw.get("original_price"),

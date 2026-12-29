@@ -110,8 +110,8 @@ def test_full_list_rules_1_to_6_skips_and_zero_double_fetch(tmp_path: Path):
     def _valid_pdp_html(pid: int, brand: str, title: str, extra: str = "") -> str:
         return (
             f"<html><head><title>{title} | Store</title>"
-            f'<script type="application/ld+json">{{"@type":"Product","name":"{title}","brand":{{"@type":"Brand","name":"{brand}"}},"category":"Boots","description":"Waterproof leather boots for all weather."}}</script>'
-            f"</head><body><main><h1>{title}</h1><p>Durable weather-ready boots.</p>{extra}</main></body></html>"
+            f'<script type="application/ld+json">{{"@type":"Product","name":"{title}","brand":{{"@type":"Brand","name":"{brand}"}},"category":"Boots","description":"Waterproof leather boots for all weather.","offers":{{"@type":"Offer","price":"89.99","priceCurrency":"GBP"}}}}</script>'
+            f"</head><body><main><h1>{title}</h1><span>£89.99</span><p>Durable weather-ready boots.</p>{extra}</main></body></html>"
         )
 
     items_spec = []
@@ -298,7 +298,7 @@ def test_rule5e_allows_dom_sku_differing_from_url_pid_and_still_catches_real_red
     )
     valid_html = (
         "<html><head><title>Nano Titanium | Ulta</title></head>"
-        "<body><h1>Nano Titanium Prima Styling Iron</h1>"
+        "<body><h1>Nano Titanium Prima Styling Iron</h1><span>$149.99</span>"
         "<div class='product-description'><p>Titanium plated styling iron for sleek hair.</p></div>"
         "</body></html>"
     )
@@ -492,8 +492,8 @@ def test_prefetch_skips_inferred_capped_brand_when_brand_raw_missing(tmp_path: P
             brand = pdp_brands[pid]
             html = (
                 f"<html><head><title>Machine {pid}</title>"
-                f'<script type="application/ld+json">{{"@type":"Product","name":"Machine {pid}","brand":{{"@type":"Brand","name":"{brand}"}},"description":"Automatic espresso machine with grinder."}}</script>'
-                f"</head><body><h1>Machine {pid}</h1><p>Fresh beans brewed daily.</p></body></html>"
+                f'<script type="application/ld+json">{{"@type":"Product","name":"Machine {pid}","brand":{{"@type":"Brand","name":"{brand}"}},"description":"Automatic espresso machine with grinder.","offers":{{"@type":"Offer","price":"499.00","priceCurrency":"EUR"}}}}</script>'
+                f"</head><body><h1>Machine {pid}</h1><span>€499.00</span><p>Fresh beans brewed daily.</p></body></html>"
             )
             return FetchResult(
                 url=url,
@@ -532,3 +532,224 @@ def test_prefetch_skips_inferred_capped_brand_when_brand_raw_missing(tmp_path: P
     assert "1005" in skipped_pids
     assert "Inferred brand" in skipped_pids["1004"].reason
     assert "Inferred brand" in skipped_pids["1005"].reason
+
+
+def test_no_price_and_sold_out_pdps_skipped_and_logged_with_safety_valve(tmp_path: Path):
+    """Rule 5e_no_price skips unpriced/sold-out PDPs; safety valve relaxes if 8+ consecutive omit price."""
+    from darkdata_scraper.discovery.eligibility import select_eligible_25
+    from darkdata_scraper.discovery.pdp_classifier import PdpClassifier
+    from darkdata_scraper.models import CatalogListItem
+
+    cat_url = "https://www.diy.example.com/departments/lawnmowers"
+    items = [
+        CatalogListItem(
+            rank=i,
+            product_id=str(2000 + i),
+            url=f"https://www.diy.example.com/departments/mower-{i}/prd/{2000 + i}",
+            listing_page=1,
+            position_on_page=i,
+            title=f"Cordless Lawnmower {i}",
+            brand_raw=f"Brand{i}",
+        )
+        for i in range(1, 5)
+    ]
+    sold_out_html = (
+        "<html><head><title>Mower 1</title>"
+        '<script type="application/ld+json">{"@type":"Product","name":"Mower 1","description":"Cordless mower","offers":{"@type":"Offer","availability":"https://schema.org/OutOfStock"}}</script>'
+        "</head><body><main><h1>Mower 1</h1><p>Currently unavailable</p><p>38cm cutting deck cordless lawnmower.</p></main></body></html>"
+    )
+    no_price_html = (
+        "<html><head><title>Mower 2</title></head>"
+        "<body><main><h1>Mower 2</h1><div class='product-description'><p>36V brushless lawnmower with 40L grass box.</p></div></main></body></html>"
+    )
+    priced_html_3 = (
+        "<html><head><title>Mower 3</title>"
+        '<script type="application/ld+json">{"@type":"Product","name":"Mower 3","description":"Powerful lawnmower","offers":{"@type":"Offer","price":"249.00","priceCurrency":"GBP","availability":"https://schema.org/InStock"}}</script>'
+        "</head><body><main><h1>Mower 3</h1><span>£249.00</span><p>40cm deck lawnmower.</p></main></body></html>"
+    )
+    priced_html_4 = (
+        "<html><head><title>Mower 4</title>"
+        '<script type="application/ld+json">{"@type":"Product","name":"Mower 4","description":"Compact lawnmower","offers":{"@type":"Offer","price":"199.00","priceCurrency":"GBP","availability":"https://schema.org/InStock"}}</script>'
+        "</head><body><main><h1>Mower 4</h1><span>£199.00</span><p>34cm deck lawnmower.</p></main></body></html>"
+    )
+    html_map = {"2001": sold_out_html, "2002": no_price_html, "2003": priced_html_3, "2004": priced_html_4}
+
+    class _Client:
+        def health_check(self) -> OrchestratorHealth:
+            return OrchestratorHealth(ok=True, max_running=5, client_timeout_s=60.0)
+
+        def fetch_url(self, url: str, run_id: str, expected_text: str | None = None) -> FetchResult:
+            pid = extract_product_id(url)
+            return FetchResult(
+                url=url,
+                ok=True,
+                agent_result="success",
+                http_status=200,
+                upstream_status_code=200,
+                final_url=url,
+                html_content=html_map[pid],
+            )
+
+    settings = DiscoverySettings(sample_size=2, best_seller_count=2, long_tail_count=0, require_pdp_price=True)
+    sampled, audit = select_eligible_25(
+        catalog_items=items,
+        sponsored_items=[],
+        raw_items_count=len(items),
+        duplicates_removed=0,
+        listing_filters=[],
+        category_url=cat_url,
+        resolved_sorted_url=cat_url,
+        sort_source="default_order",
+        classifier=PdpClassifier(cat_url, settings),
+        settings=settings,
+        run_ctx=RunContext(run_id="price-skip-test", runs_root=tmp_path),
+        pdp_verifier_client=_Client(),
+    )
+    assert [s.product_id for s in sampled] == ["2003", "2004"]
+    no_price_skips = {s.product_id: s.reason for s in audit.skips if s.rule == "5e_no_price"}
+    assert "2001" in no_price_skips and "Out of stock" in no_price_skips["2001"]
+    assert "2002" in no_price_skips
+
+    # Safety valve: 10 consecutive no-price (not explicitly out of stock) relaxes price check
+    items_10 = [
+        CatalogListItem(
+            rank=i,
+            product_id=str(3000 + i),
+            url=f"https://www.jsprice.example.com/p/item-{i}/prd/{3000 + i}",
+            listing_page=1,
+            position_on_page=i,
+            title=f"Item {i}",
+            brand_raw=f"Brand{i}",
+        )
+        for i in range(1, 11)
+    ]
+
+    class _NoPriceClient:
+        def health_check(self) -> OrchestratorHealth:
+            return OrchestratorHealth(ok=True, max_running=5, client_timeout_s=60.0)
+
+        def fetch_url(self, url: str, run_id: str, expected_text: str | None = None) -> FetchResult:
+            pid = extract_product_id(url)
+            return FetchResult(
+                url=url,
+                ok=True,
+                agent_result="success",
+                http_status=200,
+                upstream_status_code=200,
+                final_url=url,
+                html_content=(
+                    f"<html><head><title>Mower {pid}</title></head>"
+                    f"<body><main><h1>Mower {pid}</h1><div class='product-description'><p>36V brushless lawnmower {pid} with 40L grass box.</p></div></main></body></html>"
+                ),
+            )
+
+    s_val, _ = select_eligible_25(
+        catalog_items=items_10,
+        sponsored_items=[],
+        raw_items_count=len(items_10),
+        duplicates_removed=0,
+        listing_filters=[],
+        category_url="https://www.jsprice.example.com/c/items",
+        resolved_sorted_url="https://www.jsprice.example.com/c/items",
+        sort_source="default_order",
+        classifier=PdpClassifier("https://www.jsprice.example.com/c/items", settings),
+        settings=DiscoverySettings(sample_size=2, best_seller_count=1, long_tail_count=1, require_pdp_price=True),
+        run_ctx=RunContext(run_id="price-valve-test", runs_root=tmp_path),
+        pdp_verifier_client=_NoPriceClient(),
+    )
+    assert len(s_val) == 2
+
+
+def test_non_core_by_rank_skipped_prefetch_and_not_relaxed_on_pass2(tmp_path: Path):
+    """Non-core items from dynamic category relevance are skipped pre-fetch even on Pass 2."""
+    from darkdata_scraper.discovery.eligibility import select_eligible_25
+    from darkdata_scraper.discovery.pdp_classifier import PdpClassifier
+    from darkdata_scraper.models import CatalogListItem
+
+    cat_url = "https://www.shop.example.com/c/smartwatches"
+    items = [
+        CatalogListItem(
+            rank=1,
+            product_id="4001",
+            url="https://www.shop.example.com/p/screen-protector-1/prd/4001",
+            listing_page=1,
+            position_on_page=1,
+            title="Tempered Glass Screen Protector",
+            brand_raw="Zagg",
+        ),
+        CatalogListItem(
+            rank=2,
+            product_id="4002",
+            url="https://www.shop.example.com/p/watch-strap-2/prd/4002",
+            listing_page=1,
+            position_on_page=2,
+            title="Silicone Replacement Strap",
+            brand_raw="StrapCo",
+        ),
+        CatalogListItem(
+            rank=3,
+            product_id="4003",
+            url="https://www.shop.example.com/p/apple-watch-10/prd/4003",
+            listing_page=1,
+            position_on_page=3,
+            title="Apple Watch Series 10",
+            brand_raw="Apple",
+        ),
+        CatalogListItem(
+            rank=4,
+            product_id="4004",
+            url="https://www.shop.example.com/p/garmin-venu-3/prd/4004",
+            listing_page=1,
+            position_on_page=4,
+            title="Garmin Venu 3 Smartwatch",
+            brand_raw="Garmin",
+        ),
+    ]
+
+    class _TrackerClient:
+        def __init__(self):
+            self.calls: list[str] = []
+
+        def health_check(self) -> OrchestratorHealth:
+            return OrchestratorHealth(ok=True, max_running=5, client_timeout_s=60.0)
+
+        def fetch_url(self, url: str, run_id: str, expected_text: str | None = None) -> FetchResult:
+            self.calls.append(url)
+            pid = extract_product_id(url)
+            return FetchResult(
+                url=url,
+                ok=True,
+                agent_result="success",
+                http_status=200,
+                upstream_status_code=200,
+                final_url=url,
+                html_content=(
+                    f"<html><body><main><h1>Smartwatch {pid}</h1><span>$299.00</span>"
+                    "<div class='product-description'><p>GPS fitness smartwatch with heart rate tracking.</p></div></main></body></html>"
+                ),
+            )
+
+    client = _TrackerClient()
+    non_core = {
+        1: ("Screen protectors", "Accessory, not a smartwatch"),
+        2: ("Watch straps", "Replacement band, not a smartwatch"),
+    }
+    sampled, audit = select_eligible_25(
+        catalog_items=items,
+        sponsored_items=[],
+        raw_items_count=len(items),
+        duplicates_removed=0,
+        listing_filters=[],
+        category_url=cat_url,
+        resolved_sorted_url=cat_url,
+        sort_source="default_order",
+        classifier=PdpClassifier(cat_url, DiscoverySettings()),
+        settings=DiscoverySettings(sample_size=2, best_seller_count=2, long_tail_count=0, require_pdp_price=True),
+        run_ctx=RunContext(run_id="non-core-skip", runs_root=tmp_path),
+        pdp_verifier_client=client,
+        non_core_by_rank=non_core,
+    )
+    assert [s.product_id for s in sampled] == ["4003", "4004"]
+    assert all("4001" not in u and "4002" not in u for u in client.calls)
+    nc_skips = {s.product_id for s in audit.skips if s.rule == "5c_non_core_product_type"}
+    assert nc_skips == {"4001", "4002"}

@@ -20,7 +20,76 @@ from darkdata_scraper.extraction.rule_engine import (
     evaluate_rules,
     load_rules,
 )
+from darkdata_scraper.extraction.transforms import transform_absolute_url
 from darkdata_scraper.models import ExtractionQAReport, ProductRecord
+
+_BRAND_SPEC_KEYS = frozenset(
+    {
+        "brand",
+        "brand name",
+        "manufacturer",
+        "manufacturer name",
+        "make",
+        "designer",
+        "marke",
+        "marca",
+        "marque",
+        "merk",
+    }
+)
+_PLACEHOLDER_BRANDS = frozenset({"unbranded", "generic", "n/a", "na", "none", "unknown", "-"})
+
+
+def _clean_brand_candidate(raw: Any) -> str | None:
+    if isinstance(raw, dict):
+        raw = raw.get("name") or raw.get("label") or raw.get("brand")
+    if isinstance(raw, list):
+        for item in raw:
+            val = _clean_brand_candidate(item)
+            if val:
+                return val
+        return None
+    if raw is None:
+        return None
+    s = re.sub(r"\s+", " ", str(raw)).strip()
+    if not s or len(s) > 60 or s.lower() in _PLACEHOLDER_BRANDS:
+        return None
+    return s
+
+
+def _extract_brand_scalar(raw_brand: Any, page: Any) -> str | None:
+    cleaned = _clean_brand_candidate(raw_brand)
+    if cleaned:
+        return cleaned
+    for spec_k, spec_v in (getattr(page, "specifications", None) or {}).items():
+        if str(spec_k).strip().lower() in _BRAND_SPEC_KEYS:
+            cand = _clean_brand_candidate(spec_v)
+            if cand:
+                return cand
+    for pair in getattr(page, "kv_pairs", None) or []:
+        if "=" not in str(pair):
+            continue
+        k_part, v_part = str(pair).split("=", 1)
+        if k_part.strip().lower() in _BRAND_SPEC_KEYS:
+            cand = _clean_brand_candidate(v_part)
+            if cand:
+                return cand
+    return None
+
+
+def _resolve_primary_image_url(
+    raw_img: Any,
+    base_url: str,
+    gallery_images: list[str],
+) -> str | None:
+    cand = transform_absolute_url(raw_img, base_url=base_url)
+    if cand:
+        return cand
+    for g in gallery_images:
+        cand_g = transform_absolute_url(g, base_url=base_url)
+        if cand_g:
+            return cand_g
+    return None
 
 
 def _load_sampled_meta(meta_path: Path) -> dict[str, dict[str, Any]]:
@@ -150,6 +219,9 @@ def build_product_record(
         kv_pairs,
     )
 
+    gallery_imgs = _coerce_str_list(
+        extracted_fields.get("gallery_images"), page.gallery_images
+    )
     return ProductRecord(
         sample_index=meta.get("sample_index"),
         rank=meta.get("rank"),
@@ -160,7 +232,7 @@ def build_product_record(
         html_path=manifest_rec["html_path"],
         title=page.title,
         product_name=_coerce_str_scalar(extracted_fields.get("product_name")),
-        brand=_coerce_str_scalar(extracted_fields.get("brand")),
+        brand=_extract_brand_scalar(extracted_fields.get("brand"), page),
         sku=_coerce_str_scalar(extracted_fields.get("sku")),
         retailer_product_type=_coerce_str_scalar(extracted_fields.get("retailer_product_type")),
         price=_coerce_float(extracted_fields.get("price")),
@@ -172,10 +244,12 @@ def build_product_record(
         ),
         sizes=_coerce_str_list(extracted_fields.get("sizes"), page.sizes),
         breadcrumbs=page.breadcrumbs,
-        primary_image_url=_coerce_str_scalar(extracted_fields.get("primary_image_url")),
-        gallery_images=_coerce_str_list(
-            extracted_fields.get("gallery_images"), page.gallery_images
+        primary_image_url=_resolve_primary_image_url(
+            extracted_fields.get("primary_image_url"),
+            manifest_rec.get("final_url") or url,
+            gallery_imgs,
         ),
+        gallery_images=gallery_imgs,
         rating=(
             _coerce_float(extracted_fields.get("rating"))
             if extracted_fields.get("rating") is not None

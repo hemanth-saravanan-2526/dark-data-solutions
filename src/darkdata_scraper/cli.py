@@ -14,6 +14,7 @@ from darkdata_scraper.config import (
     LLMConfig,
     OrchestratorConfig,
     RunContext,
+    load_app_config,
     load_site_profile,
 )
 from darkdata_scraper.cost_tracker import RunCostReport, RunCostTracker
@@ -265,6 +266,7 @@ def run(
 
     listing_fetcher = _build_listing_fetcher(mode, run_ctx.run_id, orch_cfg, fixtures_dir)
     fetch_client = _build_fetch_client(mode, orch_cfg, fixtures_dir)
+    cli_app_cfg = load_app_config()
     discovery_res = discover_pdp_links(
         url,
         run_ctx,
@@ -274,6 +276,8 @@ def run(
         core_product_types=_parse_core_types(core_types),
         pdp_verifier_client=fetch_client,
         from_full_list=from_full_list,
+        llm_config=LLMConfig() if mode != "mock" else None,
+        enable_auto_category_relevance=cli_app_cfg.enable_auto_category_relevance if mode != "mock" else False,
     )
     if discovery_res.sampled_count == 0:
         console.print(

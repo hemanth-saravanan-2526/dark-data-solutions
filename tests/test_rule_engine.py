@@ -279,3 +279,69 @@ def test_embedded_product_state_json_pre_extractor_without_site_hardcoding():
     assert "Wipe clean only" in (fields["care_instructions"] or "")
     assert "100% Leather" in (fields["material_composition"] or "")
     assert "Zip-side fastening" in page.dark_data["product_bullets"]
+
+
+def test_image_object_unwrapping_broken_https_repair_and_brand_spec_fallback():
+    """Fixes Best Buy raw ImageObject + 'https:/' bug and Bosch blank brand from spec table."""
+    from darkdata_scraper.extraction.content_extractor import build_product_record
+    from darkdata_scraper.extraction.transforms import transform_absolute_url
+
+    assert (
+        transform_absolute_url(
+            {"@type": "ImageObject", "url": "https://pisces.bbystatic.com/watch.jpg"},
+            base_url="https://www.bestbuy.com/site/watch/123.p",
+        )
+        == "https://pisces.bbystatic.com/watch.jpg"
+    )
+    assert (
+        transform_absolute_url(
+            "https://www.bestbuy.com/site/watch/123.p{'@type':'ImageObject','url':'https:/pisces.bbystatic.com/watch.jpg'}",
+            base_url="https://www.bestbuy.com/site/watch/123.p",
+        )
+        == "https://pisces.bbystatic.com/watch.jpg"
+    )
+    assert (
+        transform_absolute_url(
+            {"@type": "ImageObject", "caption": "No url here"},
+            base_url="https://www.bestbuy.com/site/watch/123.p",
+        )
+        is None
+    )
+
+    html = """
+    <html>
+      <head>
+        <title>VISIMOW 18V Lawnmower</title>
+        <script type="application/ld+json">
+        {
+          "@context": "https://schema.org",
+          "@type": "Product",
+          "name": "VISIMOW 18V Robotic Lawnmower",
+          "image": [{"@type": "ImageObject", "url": "https://pisces.bbystatic.com/image2/visimow.jpg"}],
+          "offers": {"@type": "Offer", "price": "599.00", "priceCurrency": "GBP"}
+        }
+        </script>
+      </head>
+      <body>
+        <h1>VISIMOW 18V Robotic Lawnmower</h1>
+        <table><tr><th>Brand name</th><td>Bosch</td></tr></table>
+      </body>
+    </html>
+    """
+    url = "https://www.diy.example.com/departments/visimow/12345.prd"
+    page = parse_html_page(url, html)
+    rules = load_rules()
+    fields, _ = evaluate_rules(page, rules)
+    assert fields["primary_image_url"] == "https://pisces.bbystatic.com/image2/visimow.jpg"
+    assert fields["brand"] == "Bosch"
+
+    rec = build_product_record(
+        url,
+        {"html_path": "raw_html/test.html", "final_url": url},
+        page,
+        {**fields, "primary_image_url": "{'@type':'ImageObject'}", "brand": {"@type": "Brand", "name": "Bosch"}},
+        [],
+        {},
+    )
+    assert rec.primary_image_url == "https://pisces.bbystatic.com/image2/visimow.jpg"
+    assert rec.brand == "Bosch"

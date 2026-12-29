@@ -53,6 +53,7 @@ Given `sample_size`, computed `summary_metrics`, product contradiction examples,
 
 CRITICAL TERMINOLOGY:
 - `summary_metrics.kpi1.today_count`, `after_count`, and `denom` count applicable (product x decision_attribute) cells across the `sample_size` sampled products. NEVER refer to `kpi1.denom` or `kpi1.after_count` as "sampled products" — call them "applicable attribute cells" or "attribute instances" (and cite `sample_size` when mentioning how many products were audited).
+- If `category_pollution` is present and `category_pollution.is_major_finding` is true (`pollution_pct >= 10%`), you MUST promote it to the FIRST bullet in `key_findings` citing exact `non_core_count`, `total_catalog_items`, `pollution_pct%`, and top concrete non-core examples, AND include it in `listing_issues`.
 
 Return ONLY a valid JSON object:
 {
@@ -80,6 +81,37 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     return out
 
 
+def _format_pollution_finding(
+    cp: dict[str, Any],
+    category_name: str,
+    sample_size: int,
+) -> str:
+    top_types = [
+        str(t.get("type")).strip().lower()
+        for t in (cp.get("top_non_core_types") or [])
+        if isinstance(t, dict) and t.get("type")
+    ][:3]
+    if not top_types:
+        top_types = [
+            str(e.get("type")).strip().lower()
+            for e in (cp.get("examples") or [])
+            if isinstance(e, dict) and e.get("type")
+        ][:3]
+    examples_str = ", ".join(dict.fromkeys(top_types)) if top_types else "accessories and parts"
+    pct_val = float(cp.get("pollution_pct") or 0.0)
+    nc_cnt = int(cp.get("non_core_count") or 0)
+    tot_cnt = int(cp.get("total_catalog_items") or 0)
+    action = (
+        f"excluded from the {sample_size}-product audit sample"
+        if cp.get("filtering_applied", True)
+        else "present across the listing"
+    )
+    return (
+        f"Category pollution: {pct_val:.0f}% of the {category_name} listing ({nc_cnt} of {tot_cnt} products) "
+        f"are non-core items (e.g., {examples_str}), {action}."
+    )
+
+
 def _generate_executive_findings(
     schema: CategorySchema,
     products: list[AuditedProduct],
@@ -87,6 +119,7 @@ def _generate_executive_findings(
     summary_metrics: dict[str, Any],
     listing_issues: list[str],
     llm_client: Phase2LLMClient,
+    category_pollution: dict[str, Any] | None = None,
 ) -> tuple[list[str], list[str]]:
     sample_issues = [
         {"n": p.n, "name": p.name, "issues": p.issues}
@@ -97,6 +130,27 @@ def _generate_executive_findings(
         {"q": q.q, "attr": q.attr, "reason": q.reason, "rel": len(q.rel), "found_today": sum(1 for pn in q.rel if (q.pos.get(str(pn)) or 999) <= 20)}
         for q in queries
     ][:8]
+    is_major_pollution = bool(category_pollution and category_pollution.get("is_major_finding"))
+    canon_pollution_bullet = (
+        _format_pollution_finding(category_pollution, schema.category_name, len(products))
+        if is_major_pollution and category_pollution is not None
+        else None
+    )
+
+    def _enforce_pollution(findings_list: list[str], li_list: list[str]) -> tuple[list[str], list[str]]:
+        if not canon_pollution_bullet or not category_pollution:
+            return findings_list, li_list
+        nc_token = str(category_pollution.get("non_core_count") or "")
+        already_in_kf = any(
+            ("pollution" in f.lower() or "non-core" in f.lower() or "non core" in f.lower())
+            and (not nc_token or nc_token in f)
+            for f in findings_list
+        )
+        out_kf = list(findings_list) if already_in_kf else [canon_pollution_bullet, *findings_list]
+        already_in_li = any("category pollution" in x.lower() for x in li_list)
+        out_li = list(li_list) if already_in_li else [canon_pollution_bullet, *li_list]
+        return out_kf[:7], out_li
+
     try:
         resp = call_phase2_json(
             llm_client,
@@ -106,6 +160,7 @@ def _generate_executive_findings(
                 "category_name": schema.category_name,
                 "sample_size": len(products),
                 "summary_metrics": summary_metrics,
+                "category_pollution": category_pollution,
                 "sample_product_issues": sample_issues,
                 "listing_issues": listing_issues,
                 "top_queries": top_bad_queries,
@@ -118,7 +173,7 @@ def _generate_executive_findings(
         extra_li = [str(x).strip() for x in (resp.get("listing_issues") or []) if str(x).strip()]
         merged_li = list(dict.fromkeys([*listing_issues, *extra_li]))
         if findings:
-            return findings[:7], merged_li
+            return _enforce_pollution(findings[:7], merged_li)
     except Exception:
         pass
 
@@ -130,7 +185,7 @@ def _generate_executive_findings(
         f"{se.get('not_matching_pct', 0)}% of top-10 search results fail to match across {len(queries)} benchmark shopper queries.",
         f"{summary_metrics.get('issues_total', 0)} product-level data contradictions and quality issues were flagged across the sample.",
     ]
-    return fallback, listing_issues
+    return _enforce_pollution(fallback, listing_issues)
 
 
 def run_phase2_analysis(
@@ -240,6 +295,15 @@ def run_phase2_analysis(
 
         # Step 4: Deterministic Metrics + Executive Key Findings
         summary_metrics = compute_summary_metrics(schema, audited_products, queries)
+        category_pollution: dict[str, Any] | None = None
+        if run_ctx.sampling_audit_path.exists():
+            try:
+                sa_payload = json.loads(run_ctx.sampling_audit_path.read_text(encoding="utf-8"))
+                if isinstance(sa_payload, dict) and isinstance(sa_payload.get("category_pollution"), dict):
+                    category_pollution = sa_payload["category_pollution"]
+                    summary_metrics["category_pollution"] = category_pollution
+            except json.JSONDecodeError:
+                category_pollution = None
         _emit("Synthesizing executive key findings...")
         key_findings, listing_issues = _generate_executive_findings(
             schema,
@@ -248,6 +312,7 @@ def run_phase2_analysis(
             summary_metrics,
             listing_issues,
             llm_client,
+            category_pollution=category_pollution,
         )
 
         retailer_logo_url = ensure_retailer_logo_url(run_ctx, input_url=input_url)

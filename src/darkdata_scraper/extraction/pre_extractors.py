@@ -419,11 +419,15 @@ def _extract_gallery_images(
     def _add(raw_u: Any) -> None:
         if not isinstance(raw_u, str) or not raw_u.strip():
             return
-        u = raw_u.strip()
+        u = html.unescape(raw_u).strip()
+        if "{" in u or "}" in u:
+            return
+        u = re.sub(r"^(https?):/([^/])", r"\1://\2", u, flags=re.I)
         if u.startswith("//"):
             u = f"https:{u}"
-        abs_u = urljoin(base_url, u)
-        if abs_u.startswith(("http://", "https://")) and abs_u not in images:
+        abs_u = urljoin(base_url, u) if not re.match(r"^https?://", u, re.I) else u
+        parsed = urlparse(abs_u)
+        if parsed.scheme.lower() in {"http", "https"} and parsed.netloc and abs_u not in images:
             images.append(abs_u)
 
     for obj in json_ld_objects:
@@ -431,9 +435,13 @@ def _extract_gallery_images(
             img = obj.get("image")
             if isinstance(img, list):
                 for item in img:
-                    _add(item.get("url") if isinstance(item, dict) else item)
+                    _add(
+                        (item.get("url") or item.get("contentUrl"))
+                        if isinstance(item, dict)
+                        else item
+                    )
             elif isinstance(img, dict):
-                _add(img.get("url"))
+                _add(img.get("url") or img.get("contentUrl"))
             else:
                 _add(img)
 

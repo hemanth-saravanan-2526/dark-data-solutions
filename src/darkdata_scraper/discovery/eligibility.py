@@ -22,6 +22,7 @@ from darkdata_scraper.discovery.sampler import compute_target_ranks
 from darkdata_scraper.extraction.pre_extractors import ParsedPage, parse_html_page
 from darkdata_scraper.models import (
     CatalogListItem,
+    CategoryPollutionSummary,
     FetchManifestRecord,
     FetchResult,
     ListingFilterFacet,
@@ -386,8 +387,207 @@ def matches_core_product_type(
     return False
 
 
+_BRAND_SPEC_KEYS = frozenset(
+    {
+        "brand",
+        "brand name",
+        "manufacturer",
+        "manufacturer name",
+        "make",
+        "designer",
+        "marke",
+        "marca",
+        "marque",
+        "merk",
+    }
+)
+_PLACEHOLDER_BRANDS = frozenset({"unbranded", "generic", "n/a", "na", "none", "unknown", "-"})
+_PRICE_POSITIVE_NUM_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
+_SCRIPT_PRICE_RE = re.compile(
+    r'"(?:price|currentPrice|regularPrice|salePrice|formattedPrice|sellingPrice)"\s*:\s*(?:"([^"]*?\d[\d.,]*[^"]*)"|(\d+(?:\.\d+)?))',
+    re.I,
+)
+_CURRENCY_PRICE_RE = re.compile(
+    r"(?:[$€£₹]|USD|EUR|GBP|CAD|AUD)\s*(\d[\d,]*(?:\.\d{1,2})?)",
+    re.I,
+)
+_UNAVAILABLE_PHRASE_RE = re.compile(
+    r"\b(?:currently unavailable|out of stock|sold out|temporarily out of stock|unavailable online)\b",
+    re.I,
+)
+_NON_PDP_PRICE_TOKENS = (
+    "recommend",
+    "you-may-also",
+    "also-bought",
+    "also-viewed",
+    "recently-viewed",
+    "similar-product",
+    "similar-item",
+    "cross-sell",
+    "upsell",
+    "related-product",
+    "customers-also",
+    "carousel",
+)
+
+
+def _clean_brand_text(val: Any) -> str | None:
+    if isinstance(val, dict):
+        val = val.get("name") or val.get("label") or val.get("brand")
+    if val is None:
+        return None
+    txt = re.sub(r"\s+", " ", str(val)).strip()
+    if not txt or len(txt) > 60 or txt.lower() in _PLACEHOLDER_BRANDS:
+        return None
+    return txt
+
+
+def _parse_positive_price(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        return float(val) if val > 0 else None
+    text = str(val).strip()
+    if not text:
+        return None
+    m = _PRICE_POSITIVE_NUM_RE.search(text)
+    if not m:
+        return None
+    try:
+        parsed = float(m.group(0).replace(",", ""))
+        return parsed if parsed > 0 else None
+    except ValueError:
+        return None
+
+
+def _in_chrome_or_rec(tag: Tag) -> bool:
+    for anc in [tag, *tag.parents]:
+        if not isinstance(anc, Tag) or anc.name in {"body", "html", "[document]"}:
+            break
+        if anc.name in {"header", "nav", "footer"}:
+            return True
+        blob = " ".join(
+            [
+                str(anc.get("id") or ""),
+                " ".join(anc.get("class", [])),
+                str(anc.get("data-testid") or ""),
+                str(anc.get("aria-label") or ""),
+            ]
+        ).lower()
+        if any(tok in blob for tok in _NON_PDP_PRICE_TOKENS):
+            return True
+    return False
+
+
+def extract_pdp_price_status(page: ParsedPage) -> tuple[bool, bool, str]:
+    """
+    Detect whether a loaded PDP has a valid numeric price (> 0) and/or is explicitly out of stock.
+
+    Returns (has_price, explicitly_unavailable, detail).
+    """
+    has_price = False
+    detail = ""
+    avail_values: list[str] = []
+
+    # 1. JSON-LD Product/ProductGroup offers (price, lowPrice, highPrice, priceSpecification)
+    for script in page.soup.find_all("script", type=re.compile(r"ld\+json", re.I)):
+        try:
+            payload = json.loads(script.string or "")
+        except json.JSONDecodeError:
+            continue
+        stack: list[Any] = [payload]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, list):
+                stack.extend(node)
+            elif isinstance(node, dict):
+                t_val = node.get("@type")
+                types = [str(x).lower() for x in (t_val if isinstance(t_val, list) else [t_val])]
+                if "product" in types or "productgroup" in types:
+                    offers = node.get("offers")
+                    offer_list = offers if isinstance(offers, list) else ([offers] if isinstance(offers, dict) else [])
+                    for off in offer_list:
+                        if not isinstance(off, dict):
+                            continue
+                        if off.get("availability"):
+                            avail_values.append(str(off["availability"]).lower())
+                        price_spec = off.get("priceSpecification")
+                        spec_price = price_spec.get("price") if isinstance(price_spec, dict) else None
+                        for cand in (off.get("price"), off.get("lowPrice"), off.get("highPrice"), spec_price):
+                            if _parse_positive_price(cand) is not None:
+                                has_price = True
+                                detail = "json_ld_offer_price"
+                                break
+                for v in node.values():
+                    if isinstance(v, (dict, list)):
+                        stack.append(v)
+
+    has_in_stock = any(
+        tok in a for a in avail_values for tok in ("instock", "preorder", "limitedavailability", "backorder")
+    )
+    has_out_of_stock = any(
+        tok in a for a in avail_values for tok in ("outofstock", "soldout", "discontinued")
+    )
+    explicitly_unavailable = has_out_of_stock and not has_in_stock
+
+    if has_price:
+        return True, explicitly_unavailable, detail
+
+    # 2. Meta tags
+    for meta_key in ("product:price:amount", "og:price:amount"):
+        if _parse_positive_price(page.meta_tags.get(meta_key)) is not None:
+            return True, explicitly_unavailable, f"meta:{meta_key}"
+    tw1 = page.meta_tags.get("twitter:data1")
+    if tw1 and _CURRENCY_PRICE_RE.search(tw1):
+        return True, explicitly_unavailable, "meta:twitter:data1"
+
+    # 3. DOM price elements outside global chrome & recommendation widgets
+    for el in page.soup.select(
+        "[itemprop='price'], [data-testid*='price' i], [data-auto-id*='price' i], "
+        ".product-price, .price-item--regular, .price, [class*='product-price' i], [class*='price-value' i]"
+    ):
+        if _in_chrome_or_rec(el):
+            continue
+        raw_p = el.get("content") or el.get_text(" ", strip=True)
+        if _parse_positive_price(raw_p) is not None:
+            return True, explicitly_unavailable, "dom_price"
+
+    # 4. Inline <script> JSON price fields
+    for sc in page.soup.find_all("script"):
+        if "ld+json" in str(sc.get("type") or "").lower():
+            continue
+        raw = (sc.string or "").strip()
+        if not raw or len(raw) > 500_000:
+            continue
+        for m in _SCRIPT_PRICE_RE.finditer(raw):
+            cand = m.group(1) or m.group(2)
+            if _parse_positive_price(cand) is not None:
+                return True, explicitly_unavailable, "script_json_price"
+
+    # 5. Currency-prefixed price text inside <main> (or <body> when no <main> landmark exists)
+    main_el = page.soup.select_one("main, #main, #MainContent, [role='main']") or page.soup.body
+    if main_el is not None:
+        for el in main_el.find_all(["span", "div", "p", "strong", "b"]):
+            if el.find(["div", "section", "article"]):
+                continue
+            if _in_chrome_or_rec(el):
+                continue
+            txt = el.get_text(" ", strip=True)
+            if len(txt) <= 40 and _CURRENCY_PRICE_RE.search(txt):
+                return True, explicitly_unavailable, "main_currency_price"
+
+    # Check visible unavailable / sold-out banners when no price exists
+    if not explicitly_unavailable:
+        probe_root = main_el or page.soup.body
+        probe_txt = re.sub(r"\s+", " ", (probe_root.get_text(" ", strip=True) if probe_root else ""))[:2500]
+        if _UNAVAILABLE_PHRASE_RE.search(probe_txt):
+            explicitly_unavailable = True
+
+    return False, explicitly_unavailable, "no_price_found"
+
+
 def extract_pdp_brand(page: ParsedPage) -> str | None:
-    """Extract brand name from JSON-LD, meta tags, or product headers on a loaded PDP."""
+    """Extract brand name from JSON-LD, meta tags, spec table, or product headers on a loaded PDP."""
     for script in page.soup.find_all("script", type=re.compile(r"ld\+json", re.I)):
         try:
             payload = json.loads(script.string or "")
@@ -400,32 +600,41 @@ def extract_pdp_brand(page: ParsedPage) -> str | None:
                 stack.extend(node)
             elif isinstance(node, dict):
                 if str(node.get("@type") or "").lower() == "product":
-                    br = node.get("brand")
-                    if isinstance(br, dict) and br.get("name"):
-                        return str(br["name"]).strip()
-                    if isinstance(br, str) and br.strip():
-                        return br.strip()
+                    cleaned = _clean_brand_text(node.get("brand"))
+                    if cleaned:
+                        return cleaned
                 for v in node.values():
                     if isinstance(v, (dict, list)):
                         stack.append(v)
 
     for m_name in ("product:brand", "og:brand", "brand"):
         meta = page.soup.find("meta", attrs={"property": m_name}) or page.soup.find("meta", attrs={"name": m_name})
-        if meta and meta.get("content") and str(meta["content"]).strip():
-            return str(meta["content"]).strip()
+        if meta and meta.get("content"):
+            cleaned = _clean_brand_text(meta["content"])
+            if cleaned:
+                return cleaned
+
+    for spec_k, spec_v in (page.specifications or {}).items():
+        if str(spec_k).strip().lower() in _BRAND_SPEC_KEYS:
+            cleaned = _clean_brand_text(spec_v)
+            if cleaned:
+                return cleaned
 
     for pair in page.kv_pairs:
-        if pair.lower().startswith("brand="):
-            val = pair.split("=", 1)[1].strip()
-            if val:
-                return val
+        if "=" not in pair:
+            continue
+        k_part, v_part = pair.split("=", 1)
+        if k_part.strip().lower() in _BRAND_SPEC_KEYS:
+            cleaned = _clean_brand_text(v_part)
+            if cleaned:
+                return cleaned
 
     for sel in ("[itemprop='brand']", "[data-testid*='brand' i]", "[class*='product-brand' i]"):
         el = page.soup.select_one(sel)
         if el:
-            txt = re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip()
-            if txt and len(txt) <= 60:
-                return txt
+            cleaned = _clean_brand_text(el.get_text(" ", strip=True))
+            if cleaned:
+                return cleaned
     return None
 
 
@@ -504,6 +713,8 @@ def verify_pdp_page_loads(
     classifier: PdpClassifier,
     fetch_client: FetchClientProtocol,
     run_id: str,
+    *,
+    require_price: bool = True,
 ) -> tuple[bool, str, str, ParsedPage | None, FetchResult | None]:
     """Verify Rule 5e on a candidate PDP via the active fetcher."""
     res = fetch_client.fetch_url(candidate.url, run_id=run_id)
@@ -561,6 +772,19 @@ def verify_pdp_page_loads(
 
     if not _has_product_details(page):
         return False, "5e_page_load", "Missing PDP description and product details", page, res
+
+    if require_price:
+        has_price, explicitly_unavail, _ = extract_pdp_price_status(page)
+        if not has_price:
+            return (
+                False,
+                "5e_no_price",
+                "Out of stock / no price on PDP"
+                if explicitly_unavail
+                else "No price on PDP (unavailable)",
+                page,
+                res,
+            )
 
     return True, "", "ok", page, res
 
@@ -620,6 +844,8 @@ def select_eligible_25(
     run_ctx: RunContext,
     pdp_verifier_client: FetchClientProtocol | None = None,
     on_event: Callable[[str], None] | None = None,
+    non_core_by_rank: dict[int, tuple[str, str]] | None = None,
+    category_pollution: CategoryPollutionSummary | None = None,
 ) -> tuple[list[SampledProductMeta], SamplingAuditReport]:
     """
     Execute Rules 4, 5 (5a-5e), and 6 around the unchanged sampler formula.
@@ -666,6 +892,8 @@ def select_eligible_25(
     verify_cache: dict[str, tuple[bool, str, str, ParsedPage | None, FetchResult | None]] = {}
 
     can_verify_live = pdp_verifier_client is not None and settings.enforce_page_load_check
+    effective_require_price = bool(getattr(settings, "require_pdp_price", True))
+    consecutive_no_price_only = 0
     consecutive_5e_failures = 0
     aborted_5e = False
 
@@ -787,6 +1015,21 @@ def select_eligible_25(
                     )
                     continue
 
+                if non_core_by_rank and cand.rank in non_core_by_rank:
+                    nc_type, nc_reason = non_core_by_rank[cand.rank]
+                    skips.append(
+                        SamplingSkipRecord(
+                            target_sample_index=slot.sample_index,
+                            target_rank=slot.rank,
+                            skipped_rank=cand.rank,
+                            product_id=cand.product_id,
+                            url=cand.url,
+                            rule="5c_non_core_product_type",
+                            reason=f"Non-core product ({nc_type}): {nc_reason}",
+                        )
+                    )
+                    continue
+
                 if not matches_core_product_type([cand.title, cand.url], settings.core_product_types):
                     skips.append(
                         SamplingSkipRecord(
@@ -818,10 +1061,12 @@ def select_eligible_25(
                             classifier,
                             pdp_verifier_client,
                             run_ctx.run_id,
+                            require_price=effective_require_price,
                         )
                     ok_5e, rule_5e, reason_5e, parsed_page, fetch_res = verify_cache[cand.url]
                     if ok_5e:
                         consecutive_5e_failures = 0
+                        consecutive_no_price_only = 0
                     else:
                         skips.append(
                             SamplingSkipRecord(
@@ -835,13 +1080,26 @@ def select_eligible_25(
                             )
                         )
                         if not was_cached:
-                            consecutive_5e_failures += 1
-                            if consecutive_5e_failures >= 15 and len(sampled) == 0:
-                                _emit(
-                                    "Stopping live PDP verification after 15 consecutive page-load failures with 0 eligible products."
-                                )
-                                aborted_5e = True
-                                break
+                            if rule_5e == "5e_no_price" and "Out of stock" not in reason_5e and len(sampled) == 0:
+                                consecutive_no_price_only += 1
+                                if consecutive_no_price_only >= 8:
+                                    _emit(
+                                        "Relaxing PDP price requirement after 8 consecutive no-price pages with 0 picks."
+                                    )
+                                    effective_require_price = False
+                                    for cached_u in [
+                                        u for u, entry in verify_cache.items() if entry[1] == "5e_no_price" and "Out of stock" not in entry[2]
+                                    ]:
+                                        verify_cache.pop(cached_u, None)
+                                    continue
+                            elif rule_5e != "5e_no_price":
+                                consecutive_5e_failures += 1
+                                if consecutive_5e_failures >= 15 and len(sampled) == 0:
+                                    _emit(
+                                        "Stopping live PDP verification after 15 consecutive page-load failures with 0 eligible products."
+                                    )
+                                    aborted_5e = True
+                                    break
                         continue
 
                     if parsed_page is not None:
@@ -985,5 +1243,6 @@ def select_eligible_25(
         targets=slots,
         picks=picks,
         skips=skips,
+        category_pollution=category_pollution,
     )
     return sampled, report

@@ -18,7 +18,7 @@ fields:
       - { type: json_ld, path: "Product.brand.name" }
       - { type: json_ld, path: "Product.brand" }
       - { type: meta, name: "product:brand" }
-      - { type: spec_table, keys: ["Brand", "Manufacturer", "Designer"] }
+      - { type: spec_table, keys: ["Brand", "Brand name", "Manufacturer", "Make", "Designer", "Marke", "Marca", "Marque", "Merk"] }
       - { type: css, selector: "[itemprop='brand'], .product-brand, .brand-name" }
     transforms: [strip, normalize_whitespace]
 
@@ -105,6 +105,10 @@ fields:
   primary_image_url:
     required: false
     sources:
+      - { type: json_ld, path: "Product.image.0.url" }
+      - { type: json_ld, path: "Product.image.0.contentUrl" }
+      - { type: json_ld, path: "Product.image.url" }
+      - { type: json_ld, path: "Product.image.contentUrl" }
       - { type: json_ld, path: "Product.image.0" }
       - { type: json_ld, path: "Product.image" }
       - { type: meta, name: "og:image" }

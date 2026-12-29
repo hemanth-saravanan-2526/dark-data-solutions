@@ -5,7 +5,7 @@ from __future__ import annotations
 import html
 import re
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 _CURRENCY_SYMBOLS = {
     "$": "USD",
@@ -66,15 +66,77 @@ def transform_parse_currency(val: Any, **_: Any) -> str | None:
     return text if len(text) <= 5 else None
 
 
-def transform_absolute_url(val: Any, base_url: str | None = None, **_: Any) -> str | None:
-    if not val:
+_EMBEDDED_URL_RE = re.compile(r"https?://[^\s'\",}\]]+", re.I)
+_BROKEN_SINGLE_SLASH_URL_RE = re.compile(r"https?:/([^/\s'\",}\]]+[^\s'\",}\]]*)", re.I)
+_SINGLE_SLASH_PREFIX_RE = re.compile(r"^(https?):/([^/])", re.I)
+_DICT_URL_FIELD_RE = re.compile(
+    r"""['"](?:url|contentUrl|src)['"]\s*:\s*['"](https?:/{1,2}[^\s'\",}\]]+)['"]""",
+    re.I,
+)
+
+
+def _unwrap_url_candidate(val: Any) -> str | None:
+    if val is None:
         return None
-    s = _to_str(val).strip()
+    if isinstance(val, dict):
+        for key in ("url", "contentUrl", "src", "@id"):
+            inner = val.get(key)
+            if inner is not None:
+                unwrapped = _unwrap_url_candidate(inner)
+                if unwrapped:
+                    return unwrapped
+        return None
+    if isinstance(val, list):
+        for item in val:
+            unwrapped = _unwrap_url_candidate(item)
+            if unwrapped:
+                return unwrapped
+        return None
+    if isinstance(val, str):
+        s = html.unescape(val).strip()
+        if not s:
+            return None
+        is_serialized_obj = (
+            s.startswith(("{", "["))
+            or "'@type'" in s
+            or '"@type"' in s
+            or ("ImageObject" in s and "url" in s)
+        )
+        if is_serialized_obj:
+            m_field = _DICT_URL_FIELD_RE.search(s)
+            if m_field:
+                return _SINGLE_SLASH_PREFIX_RE.sub(r"\1://\2", m_field.group(1).strip())
+            tail_start = min(
+                (idx for idx in (s.find("{"), s.find("[")) if idx >= 0),
+                default=0,
+            )
+            tail = s[tail_start:]
+            m_ok = _EMBEDDED_URL_RE.search(tail)
+            if m_ok:
+                return m_ok.group(0).strip()
+            m_fix = _BROKEN_SINGLE_SLASH_URL_RE.search(tail)
+            if m_fix:
+                return _SINGLE_SLASH_PREFIX_RE.sub(r"\1://\2", m_fix.group(0).strip())
+            return None
+        return s
+    return None
+
+
+def transform_absolute_url(val: Any, base_url: str | None = None, **_: Any) -> str | None:
+    s = _unwrap_url_candidate(val)
     if not s:
         return None
+    s = _SINGLE_SLASH_PREFIX_RE.sub(r"\1://\2", s)
     if s.startswith("//"):
-        return f"https:{s}"
-    return urljoin(base_url, s) if base_url else s
+        s = f"https:{s}"
+    elif base_url and not re.match(r"^https?://", s, re.I):
+        s = urljoin(base_url, s)
+    if "{" in s or "}" in s:
+        return None
+    parsed = urlparse(s)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        return None
+    return s
 
 
 def transform_clean_dict(val: Any, **_: Any) -> dict[str, str]:

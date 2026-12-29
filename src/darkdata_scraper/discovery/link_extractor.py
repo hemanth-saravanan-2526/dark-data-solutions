@@ -5,9 +5,12 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
-from darkdata_scraper.config import RunContext, SiteProfile
+from bs4 import BeautifulSoup
+
+from darkdata_scraper.config import LLMConfig, RunContext, SiteProfile
+from darkdata_scraper.discovery.category_relevance import analyze_catalog_category_relevance
 from darkdata_scraper.discovery.eligibility import select_eligible_25
 from darkdata_scraper.discovery.listing_crawler import crawl_and_sample_listing
 from darkdata_scraper.discovery.page_fetcher import ListingPageFetcher
@@ -15,6 +18,7 @@ from darkdata_scraper.discovery.pdp_classifier import PdpClassifier
 from darkdata_scraper.discovery.sort_resolver import resolve_sorted_url
 from darkdata_scraper.models import (
     CategoryFullListSnapshot,
+    CategoryPollutionSummary,
     DiscoveryResult,
     ListingFilterFacet,
     SortResolution,
@@ -34,6 +38,9 @@ def discover_pdp_links(
     core_product_types: list[str] | None = None,
     pdp_verifier_client: FetchClientProtocol | None = None,
     from_full_list: Path | None = None,
+    llm_config: LLMConfig | None = None,
+    cost_tracker: Any = None,
+    enable_auto_category_relevance: bool = True,
 ) -> DiscoveryResult:
     """
     Execute Stage 1 end-to-end:
@@ -51,6 +58,9 @@ def discover_pdp_links(
 
     filters: list[ListingFilterFacet] = []
     rejected_count = 0
+    page1_h1: str | None = None
+    page1_title: str | None = None
+    page1_breadcrumbs: list[str] = []
 
     if from_full_list is not None:
         snapshot = CategoryFullListSnapshot.model_validate_json(
@@ -137,7 +147,23 @@ def discover_pdp_links(
             )
             p1_t2_resp = fetcher.fetch_page(input_url, expected_text=expected_text)
             if p1_t2_resp.ok:
+                p1_resp = p1_t2_resp
                 sort_res, crawl, pages_extra, used_t2 = _crawl_from_p1(p1_t2_resp)
+
+        if p1_resp.text:
+            p1_soup_meta = BeautifulSoup(p1_resp.text, "lxml")
+            h1_el = p1_soup_meta.find("h1")
+            page1_h1 = h1_el.get_text(" ", strip=True) if h1_el else None
+            page1_title = p1_soup_meta.title.get_text(" ", strip=True) if p1_soup_meta.title else None
+            bc_el = p1_soup_meta.select_one("nav[aria-label*='breadcrumb' i], .breadcrumb, .breadcrumbs")
+            if bc_el:
+                page1_breadcrumbs = list(
+                    dict.fromkeys(
+                        t.get_text(" ", strip=True)
+                        for t in bc_el.select("a, li")
+                        if t.get_text(" ", strip=True) and t.get_text(" ", strip=True) not in {">", "/", "›", "»"}
+                    )
+                )[:8]
 
         filters = crawl.listing_filters
         full_catalog_items = crawl.full_catalog_items
@@ -175,6 +201,36 @@ def discover_pdp_links(
             f"-> category_full_list.json"
         )
 
+    non_core_by_rank: dict[int, tuple[str, str]] | None = None
+    category_pollution: CategoryPollutionSummary | None = None
+    if (
+        enable_auto_category_relevance
+        and not settings.core_product_types
+        and llm_config is not None
+        and llm_config.configured
+        and len(full_catalog_items) >= 5
+    ):
+        rel_out = analyze_catalog_category_relevance(
+            input_url=input_url,
+            page1_h1=page1_h1,
+            page1_title=page1_title,
+            page1_breadcrumbs=page1_breadcrumbs,
+            catalog_items=full_catalog_items,
+            llm_config=llm_config,
+            cost_tracker=cost_tracker,
+            on_event=on_event,
+        )
+        if rel_out is not None:
+            non_core_map, inferred_core_types, category_pollution = rel_out
+            if category_pollution.filtering_applied:
+                non_core_by_rank = non_core_map
+            if inferred_core_types and not settings.core_product_types:
+                _emit(
+                    f"Category relevance check ({category_pollution.category_label}): "
+                    f"{category_pollution.non_core_count}/{category_pollution.total_catalog_items} "
+                    f"non-core ({category_pollution.pollution_pct}%)"
+                )
+
     classifier = PdpClassifier(sort_res.resolved_url, settings)
     sampled_products, audit_report = select_eligible_25(
         catalog_items=full_catalog_items,
@@ -190,6 +246,8 @@ def discover_pdp_links(
         run_ctx=run_ctx,
         pdp_verifier_client=pdp_verifier_client,
         on_event=on_event,
+        non_core_by_rank=non_core_by_rank,
+        category_pollution=category_pollution,
     )
 
     # Fallback to baseline crawler sample only if full_catalog_items was empty (e.g. legacy page_jump path)
@@ -246,4 +304,5 @@ def discover_pdp_links(
         filter_facets_count=len(filters),
         sampled_products=sampled_products,
         listing_filters=filters,
+        category_pollution=category_pollution,
     )

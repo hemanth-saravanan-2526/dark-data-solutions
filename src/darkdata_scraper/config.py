@@ -108,6 +108,7 @@ class DiscoverySettings(BaseModel):
         ]
     )
     enforce_page_load_check: bool = True
+    require_pdp_price: bool = True
     page_fetch_retries: int = 2
     page_retry_backoff_seconds: float = 2.0
     max_consecutive_page_failures: int = 3
@@ -228,6 +229,7 @@ class AppPipelineConfig(BaseModel):
     base_rules_pack: str = "default_pdp_rules.yaml"
     always_synthesize_rules: bool = True
     generate_backend_workbooks: bool = True
+    enable_auto_category_relevance: bool = True
     enable_competitor_check: bool = False
     competitor_fallback_mode: Literal["llm_only", "off"] = "llm_only"
     competitor_discovery_mode: str = "auto"
@@ -248,6 +250,10 @@ def load_app_config(config_path: Path | None = None) -> AppPipelineConfig:
         if isinstance(data, dict) and isinstance(data.get("pipeline"), dict):
             data = data["pipeline"]
         cfg = AppPipelineConfig.model_validate(data)
+    cfg.enable_auto_category_relevance = _env_bool(
+        "ENABLE_AUTO_CATEGORY_RELEVANCE",
+        cfg.enable_auto_category_relevance,
+    )
     cfg.enable_competitor_check = _env_bool(
         "ENABLE_COMPETITOR_CHECK",
         cfg.enable_competitor_check,
