@@ -53,8 +53,11 @@ def is_nba(product: AuditedProduct, attr_name: str) -> bool:
 
 
 def tally_queries(queries: list[SearchQueryResult]) -> dict[str, int]:
+    scorable = [q for q in queries if getattr(q, "capture_status", "ok") == "ok"]
+    failed_capture = sum(1 for q in queries if getattr(q, "capture_status", "ok") == "failed_capture")
+    high_unconfirmed = sum(1 for q in queries if getattr(q, "capture_status", "ok") == "high_unconfirmed")
     c = {"M": 0, "N": 0, "W": 0}
-    for q in queries:
+    for q in scorable:
         for row in q.rows:
             if row.verdict in c:
                 c[row.verdict] += 1
@@ -68,6 +71,10 @@ def tally_queries(queries: list[SearchQueryResult]) -> dict[str, int]:
         "not_confirmed_pct": pct(c["N"], total),
         "wrong_pct": pct(c["W"], total),
         "not_matching_pct": pct(c["N"] + c["W"], total),
+        "scorable_queries": len(scorable),
+        "flagged_queries": len(queries) - len(scorable),
+        "failed_capture_queries": failed_capture,
+        "high_unconfirmed_queries": high_unconfirmed,
     }
 
 

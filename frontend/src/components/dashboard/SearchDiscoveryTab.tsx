@@ -172,6 +172,11 @@ export const SearchDiscoveryTab: React.FC<SearchDiscoveryTabProps> = ({
               {q.n_results > 0 ? `${q.n_results.toLocaleString()} results on ${meta.domain} · ` : ''}
               select a product to open its detail
             </div>
+            {q.capture_status && q.capture_status !== 'ok' && q.capture_warning && (
+              <div className="mt-1.5 inline-flex items-center rounded-[4px] border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11.5px] font-semibold text-amber-900">
+                {q.capture_warning}
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
@@ -406,7 +411,19 @@ export const SearchDiscoveryTab: React.FC<SearchDiscoveryTabProps> = ({
                         isOpen ? 'bg-[#fff7f2]' : 'hover:bg-[#f8f8f8]'
                       }`}
                     >
-                      <td className="px-2.5 py-2.5 font-bold text-black">{q.q}</td>
+                      <td className="px-2.5 py-2.5 font-bold text-black">
+                        <div>{q.q}</div>
+                        {q.capture_status === 'high_unconfirmed' && (
+                          <span className="mt-1 inline-block rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10.5px] font-semibold text-amber-900">
+                            {q.unconfirmed_pct ? `${q.unconfirmed_pct}% unconfirmed` : '>50% unconfirmed'}
+                          </span>
+                        )}
+                        {q.capture_status === 'failed_capture' && (
+                          <span className="mt-1 inline-block rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[10.5px] font-semibold text-red-700">
+                            Capture flagged
+                          </span>
+                        )}
+                      </td>
                       <td className="px-2.5 py-2.5">
                         <span
                           className={`inline-block rounded-full px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
@@ -434,7 +451,11 @@ export const SearchDiscoveryTab: React.FC<SearchDiscoveryTabProps> = ({
                           {fa}
                         </span>
                       </td>
-                      <td className="px-2.5 py-2.5 text-[#6b7280]">{q.reason || '—'}</td>
+                      <td className="px-2.5 py-2.5 text-[#6b7280]">
+                        {q.capture_status && q.capture_status !== 'ok' && q.capture_warning
+                          ? q.capture_warning
+                          : q.reason || '—'}
+                      </td>
                     </tr>
                     {isOpen && (
                       <tr>

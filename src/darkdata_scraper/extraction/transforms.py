@@ -151,6 +151,14 @@ def transform_clean_dict(val: Any, **_: Any) -> dict[str, str]:
     return cleaned
 
 
+def transform_strip_site_suffix(val: Any, base_url: str | None = None, **_: Any) -> Any:
+    if isinstance(val, str):
+        from darkdata_scraper.extraction.brand_utils import strip_site_suffix
+
+        return strip_site_suffix(val, url=base_url or "")
+    return val
+
+
 def transform_dedupe_list(val: Any, **_: Any) -> list[Any]:
     if not isinstance(val, list):
         return [val] if val is not None else []
@@ -169,6 +177,7 @@ _TRANSFORMS = {
     "absolute_url": transform_absolute_url,
     "clean_dict": transform_clean_dict,
     "dedupe_list": transform_dedupe_list,
+    "strip_site_suffix": transform_strip_site_suffix,
 }
 
 

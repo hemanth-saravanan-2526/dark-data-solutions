@@ -27,7 +27,10 @@ from darkdata_scraper.phase2.competitor_checker import (
     run_competitor_filter_check,
     run_llm_only_competitor_filter_check,
 )
-from darkdata_scraper.phase2.dashboard_renderer import render_dashboard_html
+from darkdata_scraper.phase2.dashboard_renderer import (
+    build_client_dashboard_filename,
+    render_dashboard_html,
+)
 from darkdata_scraper.phase2.llm_client import Phase2LLMClient, call_phase2_json, resolve_brain_model
 from darkdata_scraper.phase2.logo_extractor import ensure_retailer_logo_url
 from darkdata_scraper.phase2.metrics import compute_summary_metrics
@@ -40,6 +43,12 @@ from darkdata_scraper.phase2.models import (
     SearchQueryResult,
 )
 from darkdata_scraper.phase2.product_auditor import audit_and_enrich_products
+from darkdata_scraper.phase2.qa_validator import (
+    deduplicate_key_findings,
+    filter_retailer_only_issues,
+    reconcile_key_finding_counts,
+    run_pre_export_qa_checks,
+)
 from darkdata_scraper.phase2.schema_discoverer import discover_category_schema
 from darkdata_scraper.phase2.search_simulator import generate_and_run_search_audit
 from darkdata_scraper.phase2.translator import (
@@ -49,19 +58,22 @@ from darkdata_scraper.phase2.translator import (
 from darkdata_scraper.phase2.workbook_exporter import export_brand_approval_csv, export_phase2_workbooks
 
 _FINDINGS_SYSTEM_PROMPT = """You are writing the Executive Key Findings bullets for an e-commerce Dark Data Solution report.
-Given `sample_size`, computed `summary_metrics`, product contradiction examples, and top search failures, write 5 to 6 concise, high-impact executive findings backed strictly by the supplied numbers.
+Given `sample_size`, `exact_counts`, computed `summary_metrics`, product contradiction examples, and top search failures, write 5 to 6 concise, high-impact executive findings backed strictly by the supplied numbers.
 
-CRITICAL TERMINOLOGY:
+CRITICAL TERMINOLOGY & RULES:
 - `summary_metrics.kpi1.today_count`, `after_count`, and `denom` count applicable (product x decision_attribute) cells across the `sample_size` sampled products. NEVER refer to `kpi1.denom` or `kpi1.after_count` as "sampled products" — call them "applicable attribute cells" or "attribute instances" (and cite `sample_size` when mentioning how many products were audited).
+- Every numeric count you cite MUST match `exact_counts` exactly (never confuse truncated preview list lengths with total counts). When listing a subset of examples in parentheses, prefix with "e.g.,".
+- Write each finding about a DIFFERENT topic. Never repeat category pollution twice.
+- Report ONLY retailer-site findings — NEVER mention internal audit schema terms like "allowed values", "supplied values", "taxonomy", "decision_attrs", "filter_attrs", "SIFY", "GPT", "LLM", or "OpenAI".
 - If `category_pollution` is present and `category_pollution.is_major_finding` is true (`pollution_pct >= 10%`), you MUST promote it to the FIRST bullet in `key_findings` citing exact `non_core_count`, `total_catalog_items`, `pollution_pct%`, and top concrete non-core examples, AND include it in `listing_issues`.
 
 Return ONLY a valid JSON object:
 {
   "key_findings": [
-    "5–6 concise bullets citing exact counts/percentages from summary_metrics and specific real examples from the catalog."
+    "5–6 concise, distinct bullets citing exact counts/percentages from exact_counts and summary_metrics."
   ],
   "listing_issues": [
-    "Optional additional catalog/listing-level issues observed across the sample."
+    "Optional additional retailer-site catalog/listing-level issues observed across the sample."
   ]
 }"""
 
@@ -120,6 +132,7 @@ def _generate_executive_findings(
     listing_issues: list[str],
     llm_client: Phase2LLMClient,
     category_pollution: dict[str, Any] | None = None,
+    approval_queue_count: int = 0,
 ) -> tuple[list[str], list[str]]:
     sample_issues = [
         {"n": p.n, "name": p.name, "issues": p.issues}
@@ -136,20 +149,26 @@ def _generate_executive_findings(
         if is_major_pollution and category_pollution is not None
         else None
     )
+    exact_counts = {
+        "sample_size": len(products),
+        "listing_issues_count": len(listing_issues),
+        "products_with_issues_count": sum(1 for p in products if p.issues),
+        "total_product_issues_count": sum(len(p.issues) for p in products),
+        "approval_queue_count": approval_queue_count,
+        "search_query_count": len(queries),
+    }
 
     def _enforce_pollution(findings_list: list[str], li_list: list[str]) -> tuple[list[str], list[str]]:
-        if not canon_pollution_bullet or not category_pollution:
-            return findings_list, li_list
-        nc_token = str(category_pollution.get("non_core_count") or "")
-        already_in_kf = any(
-            ("pollution" in f.lower() or "non-core" in f.lower() or "non core" in f.lower())
-            and (not nc_token or nc_token in f)
-            for f in findings_list
+        deduped_kf = deduplicate_key_findings(
+            findings_list,
+            canonical_pollution_bullet=canon_pollution_bullet,
+            category_pollution=category_pollution,
+            max_items=7,
         )
-        out_kf = list(findings_list) if already_in_kf else [canon_pollution_bullet, *findings_list]
-        already_in_li = any("category pollution" in x.lower() for x in li_list)
-        out_li = list(li_list) if already_in_li else [canon_pollution_bullet, *li_list]
-        return out_kf[:7], out_li
+        out_li = list(li_list)
+        if canon_pollution_bullet and not any("category pollution" in x.lower() for x in out_li):
+            out_li = [canon_pollution_bullet, *out_li]
+        return deduped_kf, out_li
 
     try:
         resp = call_phase2_json(
@@ -159,6 +178,7 @@ def _generate_executive_findings(
                 "retailer_name": schema.retailer_name,
                 "category_name": schema.category_name,
                 "sample_size": len(products),
+                "exact_counts": exact_counts,
                 "summary_metrics": summary_metrics,
                 "category_pollution": category_pollution,
                 "sample_product_issues": sample_issues,
@@ -173,7 +193,7 @@ def _generate_executive_findings(
         extra_li = [str(x).strip() for x in (resp.get("listing_issues") or []) if str(x).strip()]
         merged_li = list(dict.fromkeys([*listing_issues, *extra_li]))
         if findings:
-            return _enforce_pollution(findings[:7], merged_li)
+            return _enforce_pollution(findings[:8], merged_li)
     except Exception:
         pass
 
@@ -182,8 +202,8 @@ def _generate_executive_findings(
     se = (summary_metrics.get("search") or {}).get("all", {})
     fallback = [
         f"Decision attributes jump from {k1.get('today_pct', 0)}% filterable today to {k1.get('after_pct', 0)}% after enrichment across {len(products)} sampled products.",
-        f"{se.get('not_matching_pct', 0)}% of top-10 search results fail to match across {len(queries)} benchmark shopper queries.",
-        f"{summary_metrics.get('issues_total', 0)} product-level data contradictions and quality issues were flagged across the sample.",
+        f"{se.get('not_matching_pct', 0)}% of top-10 search results fail to match across {se.get('scorable_queries', len(queries))} scorable shopper queries.",
+        f"{summary_metrics.get('issues_total', 0)} product-level data contradictions and quality issues were flagged across {exact_counts['products_with_issues_count']} sampled products.",
     ]
     return _enforce_pollution(fallback, listing_issues)
 
@@ -270,12 +290,14 @@ def run_phase2_analysis(
         )
 
         # Step 2: Batched BEFORE Audit + Contradictions + Grounded AFTER Enrichment
+        raw_schema_notes: list[str] = []
         audited_products, approval_queue, listing_issues = audit_and_enrich_products(
             schema,
             raw_products,
             listing_filters,
             llm_client,
             on_event=_emit,
+            schema_notes_out=raw_schema_notes,
         )
         _emit(
             f"Audited {len(audited_products)} products · flagged {sum(len(p.issues) for p in audited_products)} issues · "
@@ -296,13 +318,26 @@ def run_phase2_analysis(
         # Step 4: Deterministic Metrics + Executive Key Findings
         summary_metrics = compute_summary_metrics(schema, audited_products, queries)
         category_pollution: dict[str, Any] | None = None
+        category_scope_str: str | None = None
+        backend_crawl_warnings: list[str] = []
         if run_ctx.sampling_audit_path.exists():
             try:
                 sa_payload = json.loads(run_ctx.sampling_audit_path.read_text(encoding="utf-8"))
-                if isinstance(sa_payload, dict) and isinstance(sa_payload.get("category_pollution"), dict):
-                    category_pollution = sa_payload["category_pollution"]
-                    summary_metrics["category_pollution"] = category_pollution
-            except json.JSONDecodeError:
+                if isinstance(sa_payload, dict):
+                    if isinstance(sa_payload.get("category_pollution"), dict):
+                        category_pollution = sa_payload["category_pollution"]
+                        summary_metrics["category_pollution"] = category_pollution
+                    raw_cw = sa_payload.get("crawl_warnings")
+                    if isinstance(raw_cw, list):
+                        backend_crawl_warnings = [str(w) for w in raw_cw if str(w).strip()]
+                    raw_scope = sa_payload.get("category_scope")
+                    if isinstance(raw_scope, dict):
+                        from darkdata_scraper.models import CategoryScope
+
+                        scope_obj = CategoryScope.model_validate(raw_scope)
+                        if not scope_obj.is_empty():
+                            category_scope_str = scope_obj.format_summary()
+            except Exception:
                 category_pollution = None
         _emit("Synthesizing executive key findings...")
         key_findings, listing_issues = _generate_executive_findings(
@@ -313,7 +348,48 @@ def run_phase2_analysis(
             listing_issues,
             llm_client,
             category_pollution=category_pollution,
+            approval_queue_count=len(approval_queue),
         )
+
+        # Step 4b: Retailer-only issue filter (#18), dedup (#20), and count reconciliation (#19)
+        listing_issues, key_findings, internal_schema_notes = filter_retailer_only_issues(
+            listing_issues,
+            audited_products,
+            key_findings,
+            extra_schema_notes=raw_schema_notes,
+        )
+        # Recompute issues_total if any internal schema note was stripped from product.issues
+        summary_metrics["issues_total"] = sum(len(p.issues) for p in audited_products)
+        canon_pol = (
+            _format_pollution_finding(category_pollution, schema.category_name, len(audited_products))
+            if (category_pollution and category_pollution.get("is_major_finding"))
+            else None
+        )
+        key_findings = deduplicate_key_findings(
+            key_findings,
+            canonical_pollution_bullet=canon_pol,
+            category_pollution=category_pollution,
+            max_items=7,
+        )
+        key_findings, count_checks = reconcile_key_finding_counts(
+            key_findings,
+            audited_products,
+            listing_issues,
+            approval_queue,
+        )
+        if internal_schema_notes:
+            run_ctx.internal_schema_notes_path.write_text(
+                json.dumps(
+                    {
+                        "run_id": run_ctx.run_id,
+                        "count": len(internal_schema_notes),
+                        "notes": internal_schema_notes,
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
 
         retailer_logo_url = ensure_retailer_logo_url(run_ctx, input_url=input_url)
 
@@ -399,6 +475,7 @@ def run_phase2_analysis(
         brain_model = cfg.effective_brain_model
         bulk_model = cfg.effective_phase2_model
         model_label = f"{brain_model} + {bulk_model}" if brain_model != bulk_model else bulk_model
+        export_filename = build_client_dashboard_filename(schema.retailer_name, schema.category_name)
         meta = DashboardMeta(
             run_id=run_ctx.run_id,
             retailer_name=schema.retailer_name,
@@ -414,6 +491,8 @@ def run_phase2_analysis(
             detected_language=schema.detected_language,
             detected_language_name=schema.detected_language_name,
             search_mode=actual_search_mode,  # type: ignore[arg-type]
+            category_scope=category_scope_str,
+            export_filename=export_filename,
             model_used=model_label,
             generated_at=datetime.now(timezone.utc).isoformat(),
         )
@@ -451,12 +530,28 @@ def run_phase2_analysis(
                 except Exception as trans_exc:
                     _emit(f"English pre-translation skipped safely: {trans_exc}")
 
-        # Step 5: Persist dashboard_data.json, standalone White & Orange HTML, CSV, and 4 Workbooks
+        # Step 5: Persist dashboard_data.json, client-safe HTML, pre-export QA, CSV, and 4 Workbooks
         run_ctx.dashboard_data_path.write_text(
             dataset.model_dump_json(indent=2, by_alias=True),
             encoding="utf-8",
         )
-        render_dashboard_html(dataset, run_ctx.dashboard_html_path, en_dataset=en_dataset)
+        rendered_path = render_dashboard_html(dataset, run_ctx.dashboard_html_path, en_dataset=en_dataset)
+        try:
+            rendered_html = rendered_path.read_text(encoding="utf-8", errors="replace")
+            qa_checks = run_pre_export_qa_checks(
+                dataset,
+                rendered_html,
+                run_ctx.run_id,
+                crawl_warnings=backend_crawl_warnings,
+                count_checks=count_checks,
+                internal_schema_notes_count=len(internal_schema_notes),
+            )
+            run_ctx.pre_export_qa_path.write_text(
+                json.dumps(qa_checks, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
         if effective_generate_workbooks:
             _emit("Exporting 4 formula-driven Excel workbooks + brand approval CSV...")
             export_phase2_workbooks(run_ctx, dataset)

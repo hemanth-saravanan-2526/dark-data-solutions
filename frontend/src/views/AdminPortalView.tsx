@@ -1122,7 +1122,28 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                           {formatUsd(r.cost_usd)}
                         </td>
                         <td className="px-4 py-3 align-middle text-[12px] text-[#4a5b6d]">
-                          {formatDate(r.updated_at)}
+                          <div className="flex items-center gap-1.5">
+                            <span>{formatDate(r.updated_at)}</span>
+                            {(() => {
+                              const todayUtc = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+                              const match = (r.run_id || '').match(/(20\d{6})/);
+                              const runYmd = match ? match[1] : '';
+                              if (!runYmd) return null;
+                              const isToday = runYmd === todayUtc;
+                              return (
+                                <span
+                                  className={`rounded-[3px] px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                                    isToday
+                                      ? 'bg-emerald-50 text-emerald-700'
+                                      : 'bg-amber-50 text-amber-800 border border-amber-200'
+                                  }`}
+                                >
+                                  {isToday ? 'Today' : `${runYmd.slice(6, 8)}/${runYmd.slice(4, 6)}`}
+                                </span>
+                              );
+                            })()}
+                          </div>
+                          <div className="font-mono text-[10.5px] text-[#6b7280]">{r.run_id}</div>
                         </td>
                         <td className="px-4 py-3 align-middle text-right">
                           <div className="inline-flex items-center gap-2">
@@ -1151,6 +1172,19 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                             {r.has_html && (
                               <a
                                 href={`./api/runs/${encodeURIComponent(r.run_id)}/dashboard.html?download=1`}
+                                onClick={(e) => {
+                                  const todayUtc = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+                                  const match = (r.run_id || '').match(/(20\d{6})/);
+                                  const runYmd = match ? match[1] : '';
+                                  if (runYmd && runYmd !== todayUtc) {
+                                    const ok = window.confirm(
+                                      `This run (${r.run_id}) is from ${runYmd.slice(6, 8)}/${runYmd.slice(4, 6)}/${runYmd.slice(0, 4)}, not today. Download anyway?`
+                                    );
+                                    if (!ok) {
+                                      e.preventDefault();
+                                    }
+                                  }
+                                }}
                                 className="inline-flex items-center gap-1 rounded-[5px] border border-[#e5e5e5] bg-white px-2.5 py-1.5 text-[12px] font-semibold text-[#212121] hover:border-[#adbed0] hover:bg-[#f8f8f8]"
                               >
                                 <Download className="h-3.5 w-3.5" />

@@ -204,7 +204,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
                   <div className="mt-4 flex flex-wrap items-center gap-2">
                     {[
-                      'Category-Agnostic AI',
+                      'Category-Agnostic',
                       'Live Site Search Audit',
                       'Real-Time Review',
                     ].map((chip) => (
@@ -312,7 +312,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 No completed dashboards yet.
               </p>
               <p className="mt-1 text-[13px] text-[#4a5b6d]">
-                Paste a store category URL above to launch your first agentic catalog audit.
+                Paste a store category URL above to launch your first automated catalog audit.
               </p>
             </div>
           ) : (

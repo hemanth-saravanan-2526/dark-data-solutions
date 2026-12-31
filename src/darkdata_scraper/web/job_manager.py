@@ -38,7 +38,7 @@ from darkdata_scraper.extraction.rule_synthesizer import (
     SynthesisResult,
     synthesize_site_rules_for_run,
 )
-from darkdata_scraper.models import ExtractionQAReport, FetchManifestRecord, RunSummary
+from darkdata_scraper.models import CategoryScope, ExtractionQAReport, FetchManifestRecord, RunSummary
 from darkdata_scraper.orchestrator.batch_runner import load_urls_from_txt, run_batch_fetch
 from darkdata_scraper.orchestrator.client import OrchestratorClient
 from darkdata_scraper.orchestrator.fallback import (
@@ -91,6 +91,7 @@ class ScrapeJobState(BaseModel):
     limit: int | None = None
     expected_text: str | None = None
     core_product_types: list[str] = Field(default_factory=list)
+    category_scope: CategoryScope | None = None
     status: Literal["queued", "running", "completed", "failed", "cancelled"] = "queued"
     current_stage: str = "discover"
     active_agent: str = "scout"
@@ -441,6 +442,7 @@ class JobManager:
         limit: int | None = None,
         expected_text: str | None = None,
         core_product_types: list[str] | None = None,
+        category_scope: CategoryScope | None = None,
     ) -> ScrapeJobState:
         rules_path = resolve_rules_path(rules)
         run_ctx = RunContext(run_id=run_id, runs_root=self.runs_root)
@@ -456,6 +458,7 @@ class JobManager:
             limit=limit,
             expected_text=expected_text,
             core_product_types=[t.strip() for t in (core_product_types or []) if t and t.strip()],
+            category_scope=category_scope if (category_scope and not category_scope.is_empty()) else None,
         )
         with self._lock:
             snapshot = self._register_job_locked(job)
@@ -519,6 +522,7 @@ class JobManager:
                 core_product_types=job.core_product_types or None,
                 pdp_verifier_client=fetch_client,
                 on_event=_on_scrape_discover,
+                category_scope=job.category_scope,
             )
             if discovery_res.sampled_count == 0:
                 raise RuntimeError(
@@ -846,6 +850,15 @@ class JobManager:
             concurrency=max(1, min(8, app_cfg.concurrency)),
             limit=app_cfg.pdp_count,
             core_product_types=list(app_cfg.core_product_types),
+            category_scope=(
+                CategoryScope(
+                    scope_note=app_cfg.category_scope_note,
+                    include_types=list(app_cfg.core_product_types),
+                    exclude_types=list(app_cfg.exclude_product_types),
+                )
+                if (app_cfg.category_scope_note or app_cfg.core_product_types or app_cfg.exclude_product_types)
+                else None
+            ),
             current_stage="discover",
             active_agent="scout",
             overall_progress_pct=2,
@@ -964,6 +977,7 @@ class JobManager:
                 llm_config=LLMConfig() if job.mode != "mock" else None,
                 cost_tracker=cost_tracker if job.mode != "mock" else None,
                 enable_auto_category_relevance=app_cfg.enable_auto_category_relevance if job.mode != "mock" else False,
+                category_scope=job.category_scope,
             )
             if discovery_res.sampled_count == 0:
                 raise RuntimeError(

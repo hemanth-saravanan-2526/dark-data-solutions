@@ -5,14 +5,71 @@ from __future__ import annotations
 import base64
 import html
 import json
+import logging
+import re
+import unicodedata
 from pathlib import Path
+from typing import Any
 
 from darkdata_scraper.config import PACKAGE_ROOT
 from darkdata_scraper.phase2.models import DashboardDataset
 
+logger = logging.getLogger(__name__)
+
 STANDALONE_DIR = Path(__file__).resolve().parent / "templates" / "standalone"
 STANDALONE_JS_PATH = STANDALONE_DIR / "dashboard.iife.js"
 STANDALONE_CSS_PATH = STANDALONE_DIR / "dashboard.css"
+
+_STRIPPED_CLIENT_KEYS = frozenset({"model_used", "llm_model", "schema_notes", "internal_notes"})
+_AI_PROSE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bgpt[-_\s]?\d[\w.-]*(?:\s*\+\s*gpt[-_\s]?\d[\w.-]*)?", re.I), "automated analysis"),
+    (re.compile(r"\bOpenAI\b", re.I), ""),
+    (re.compile(r"\bAI-enriched\b", re.I), "enriched"),
+    (re.compile(r"\bAI-powered\b", re.I), "automated"),
+    (re.compile(r"\bLLM-generated\b", re.I), "automated"),
+    (re.compile(r"\bLLM\b"), "automated"),
+)
+_AI_VERIFY_RE = re.compile(r"(?:model_used|\bgpt[-_\s]?\d[\w.-]*|\bopenai\b|\bllm\b)", re.I)
+
+
+def build_client_dashboard_filename(retailer_name: str, category_name: str) -> str:
+    """Build client-safe filename: Retailer_Category_dark_data_dashboard.html (#23)."""
+    def _slug(val: str, fallback: str) -> str:
+        norm = unicodedata.normalize("NFKD", val or "").encode("ascii", "ignore").decode("ascii")
+        norm = norm.replace("&", "")
+        cleaned = re.sub(r"[^A-Za-z0-9]+", "_", norm).strip("_")
+        cleaned = re.sub(r"_+", "_", cleaned)
+        return cleaned[:48].strip("_") or fallback
+
+    r_slug = _slug(retailer_name, "Retailer")
+    c_slug = _slug(category_name, "Category")
+    return f"{r_slug}_{c_slug}_dark_data_dashboard.html"
+
+
+def sanitize_client_payload(obj: Any) -> Any:
+    """Recursively remove internal model keys and stray AI/GPT wording from client payloads (#22)."""
+    if isinstance(obj, dict):
+        return {
+            k: sanitize_client_payload(v)
+            for k, v in obj.items()
+            if k not in _STRIPPED_CLIENT_KEYS
+        }
+    if isinstance(obj, list):
+        return [sanitize_client_payload(item) for item in obj]
+    if isinstance(obj, str):
+        s = obj
+        for pat, repl in _AI_PROSE_PATTERNS:
+            if pat.search(s):
+                s = pat.sub(repl, s)
+        if s != obj:
+            s = re.sub(r"[ \t]{2,}", " ", s).strip()
+        return s
+    return obj
+
+
+def verify_client_safe_html(html_text: str) -> list[str]:
+    """Return any accidental model_used / GPT / OpenAI / LLM strings found in rendered HTML."""
+    return sorted({m.group(0) for m in _AI_VERIFY_RE.finditer(html_text)})
 
 _LOGO_MIME_TYPES = {
     ".png": "image/png",
@@ -68,12 +125,16 @@ def render_dashboard_html(
             f"{STANDALONE_DIR}. Run `npm --prefix frontend run build` first."
         )
 
-    payload_dict = dataset.model_dump(by_alias=True)
+    payload_dict = sanitize_client_payload(dataset.model_dump(by_alias=True))
     retailer_logo_file = _find_retailer_logo_file(output_path.parent)
     if retailer_logo_file is not None:
         retailer_uri = _file_to_data_uri(retailer_logo_file)
         if retailer_uri and isinstance(payload_dict.get("meta"), dict):
             payload_dict["meta"]["retailer_logo_url"] = retailer_uri
+    if isinstance(payload_dict.get("meta"), dict) and not payload_dict["meta"].get("export_filename"):
+        payload_dict["meta"]["export_filename"] = build_client_dashboard_filename(
+            dataset.meta.retailer_name, dataset.meta.category_name
+        )
 
     # Escape "</" sequences so embedded HTML/text inside JSON/JS cannot terminate script/style tags early
     safe_json = json.dumps(payload_dict, ensure_ascii=False).replace("</", "<\\/")
@@ -87,7 +148,7 @@ def render_dashboard_html(
             except Exception:
                 resolved_en = None
     if resolved_en is not None:
-        en_dict = resolved_en.model_dump(by_alias=True)
+        en_dict = sanitize_client_payload(resolved_en.model_dump(by_alias=True))
         if retailer_logo_file is not None and isinstance(en_dict.get("meta"), dict):
             retailer_uri = _file_to_data_uri(retailer_logo_file)
             if retailer_uri:
@@ -141,6 +202,18 @@ def render_dashboard_html(
   </body>
 </html>
 """
+    leaks = verify_client_safe_html(rendered)
+    if leaks:
+        logger.warning("Client-safe HTML check flagged potential internal tokens: %s", leaks)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(rendered, encoding="utf-8")
+    # Also persist Retailer_Category_dark_data_dashboard.html copy (#23)
+    client_filename = build_client_dashboard_filename(
+        dataset.meta.retailer_name, dataset.meta.category_name
+    )
+    if client_filename and client_filename != output_path.name:
+        try:
+            (output_path.parent / client_filename).write_text(rendered, encoding="utf-8")
+        except OSError:
+            pass
     return output_path

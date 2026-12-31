@@ -17,12 +17,16 @@ discovery:
   infinite_scroll_max_items: 2500
   infinite_scroll_wait_ms: 1500
   core_product_types: []
+  category_scope_note: ""
+  exclude_product_types: []
+  min_crawl_coverage_warn_ratio: 0.85
+  fail_on_incomplete_crawl: false
   max_per_brand: 3
   enforce_page_load_check: true
   require_pdp_price: true
   page_fetch_retries: 2
   page_retry_backoff_seconds: 2.0
-  max_consecutive_page_failures: 2
+  max_consecutive_page_failures: 4
   brand_subline_suffixes:
     - "extra wide fit"
     - "wide fit"

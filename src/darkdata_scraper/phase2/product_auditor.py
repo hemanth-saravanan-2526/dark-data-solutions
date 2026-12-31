@@ -6,6 +6,7 @@ import re
 from collections import Counter
 from typing import Any, Callable
 
+from darkdata_scraper.extraction.brand_utils import resolve_product_brand, strip_site_suffix
 from darkdata_scraper.phase2.llm_client import Phase2LLMClient, call_phase2_json
 from darkdata_scraper.phase2.models import (
     AfterAttributeState,
@@ -14,8 +15,23 @@ from darkdata_scraper.phase2.models import (
     CategorySchema,
     TodayAttributeState,
 )
+from darkdata_scraper.phase2.qa_validator import is_internal_schema_note
 
 _ALLOWED_TODAY_ST = frozenset({"filter", "page", "name", "na", "nap"})
+
+_ELECTRIC_ATTR_RE = re.compile(
+    r"\b(?:battery|watt|wh\b|volt|ah\b|amp|charging|charge\s*time|motor|assist|e-?bike|cordless|run\s*time|range\s+per\s+charge)\b",
+    re.I,
+)
+_ELECTRIC_PRODUCT_RE = re.compile(
+    r"\b(?:electric|e-?bike|e-?mtb|pedelec|ebike|cordless|lithium|li-?ion|battery|batteries|charger|charging|mah|\d+\s*wh|\d+\s*v\b|brushless|motorised|motorized|hub\s+motor|mid-?drive)\b",
+    re.I,
+)
+_NON_ELECTRIC_PRODUCT_RE = re.compile(
+    r"\b(?:non-?electric|mechanical|manual|push\s+mower|hand\s+push|petrol|gasoline|2-?stroke|4-?stroke|corded|mains[\s-]powered)\b",
+    re.I,
+)
+_CONFLICT_WORD_RE = re.compile(r"\b(?:conflict|contradict|mismatch|wrong|disagree|versus|\bvs\.?\b)\b", re.I)
 
 _AUDIT_SYSTEM_PROMPT = """You are auditing e-commerce Product Detail Pages (PDPs) for Dark Data.
 You will receive a CategorySchema (existing `filter_attrs` and target `decision_attrs` with allowed canonical values), Page-1 `listing_filters`, and a batch of scraped products.
@@ -47,17 +63,20 @@ Return ONLY a valid JSON object matching this schema. For EACH product in the ba
       "fixes": [["Field", "Concrete fix or correction note, e.g. 'Product type should be Suit jacket'"]]
     }
   ],
-  "listing_issues": ["Optional catalog/listing-level issues noticed across this batch"]
+  "listing_issues": ["Optional retailer-site catalog/listing problems noticed across this batch (NEVER schema/taxonomy notes)"],
+  "schema_notes": ["Optional internal audit-schema/taxonomy observations (kept internal, never shown to client)"]
 }
 
 STRICT GROUNDING RULES (NEVER HALLUCINATE):
 1. Provide entries in BOTH `today` and `after` for EVERY attribute in `filter_attrs` AND `decision_attrs`.
 2. Never invent a value that is not stated or directly derivable from the scraped PDP text/specs/measurements. When a decision attribute is silent or contradictory (`st == "na"` with no derivable rule), set `nba: true`, `v: "Need brand approval"`, `status: "Need brand approval"`, `conf: null`.
-3. If an attribute's `applicability_note` excludes this product's subtype (e.g. laptop fit on a clutch), set `today[attr].st = "nap"`, `after[attr].nap = true`, `after[attr].nba = false`, `after[attr].v = "Not applicable"`.
+3. If an attribute's `applicability_note` excludes this product's subtype or power/propulsion type (e.g. laptop fit on a clutch, battery capacity on a non-electric/mechanical bike, engine size on an electric mower), set `today[attr].st = "nap"`, `after[attr].nap = true`, `after[attr].nba = false`, `after[attr].v = "Not applicable"`.
 4. If a filter value carries zero information (flagged in zero_info_specs, e.g., same dummy string across >80% of items), mark `today[attr].st = "page"` or `"na"` rather than `"filter"`.
 5. Keep `ev` short, factual, and verbatim from the PDP.
 6. For EVERY attribute in `filter_attrs` (which already exists as a storefront filter on the category page), whenever the product has a known value (and it is not listed in `zero_info_specs`), you MUST set `today[attr].st = "filter"` rather than `"page"` or `"name"`.
-7. Determine `"subtype"` strictly from the product's primary identity in `product_name`/title and main description — NEVER from an included accessory (e.g., "includes battery charger" does NOT make a lawnmower "Battery chargers") or a mis-tagged `retailer_product_type`/breadcrumb. If `retailer_product_type` clearly contradicts `product_name`, assign the true subtype from `product_name` and record the mismatch in both `"issues"` and `"fixes"`."""
+7. Determine `"subtype"` strictly from the product's primary identity in `product_name`/title and main description — NEVER from an included accessory (e.g., "includes battery charger" does NOT make a lawnmower "Battery chargers") or a mis-tagged `retailer_product_type`/breadcrumb. If `retailer_product_type` clearly contradicts `product_name`, assign the true subtype from `product_name` and record the mismatch in both `"issues"` and `"fixes"`.
+8. NEVER use a third-party marketplace seller name (see `seller_names`) as the product brand.
+9. In `listing_issues`, report ONLY real problems on the retailer's website (wrong category items, missing specs, contradictory text). Put any notes about allowed values, supplied lists, or taxonomy limitations strictly in `schema_notes`."""
 
 
 def _detect_zero_info_specs(products: list[dict[str, Any]]) -> list[str]:
@@ -80,6 +99,7 @@ def _compact_product_for_audit(p: dict[str, Any], n: int) -> dict[str, Any]:
         "rank": p.get("rank") or n,
         "segment": p.get("segment") or "Long tail",
         "brand": p.get("brand") or "",
+        "seller_names": (dd.get("seller_names") or [])[:5],
         "product_name": p.get("product_name") or p.get("title") or "",
         "retailer_product_type": p.get("retailer_product_type") or "",
         "price": p.get("price"),
@@ -239,6 +259,30 @@ def normalize_filter_attr_pair(
     return norm_today, norm_after
 
 
+def _should_force_not_applicable(
+    attr_spec: Any,
+    prod_text_blob: str,
+    title_blob: str,
+    after_map: dict[str, AfterAttributeState],
+) -> bool:
+    """Deterministically catch N/A attributes erroneously queued for review (e.g. battery on mechanical bikes)."""
+    attr_label = f"{attr_spec.name} {attr_spec.label} {attr_spec.applicability_note or ''}"
+    if _ELECTRIC_ATTR_RE.search(attr_label):
+        # Check explicit propulsion/power decision attributes first
+        for k, st in after_map.items():
+            if any(tok in k.lower() for tok in ("power", "propulsion", "fuel", "assist", "motor", "drive")):
+                if st and not st.nba and not st.nap and _NON_ELECTRIC_PRODUCT_RE.search(st.v):
+                    if not _ELECTRIC_PRODUCT_RE.search(title_blob):
+                        return True
+        if _NON_ELECTRIC_PRODUCT_RE.search(title_blob) and not _ELECTRIC_PRODUCT_RE.search(title_blob):
+            return True
+        # If the applicability note explicitly says electric/e-bike only and product lacks electric signals
+        note = (attr_spec.applicability_note or "").lower()
+        if ("only" in note or "e-bike" in note or "electric" in note or "cordless" in note) and not _ELECTRIC_PRODUCT_RE.search(prod_text_blob):
+            return True
+    return False
+
+
 def audit_and_enrich_products(
     schema: CategorySchema,
     raw_products: list[dict[str, Any]],
@@ -247,6 +291,7 @@ def audit_and_enrich_products(
     *,
     batch_size: int = 4,
     on_event: Callable[[str], None] | None = None,
+    schema_notes_out: list[str] | None = None,
 ) -> tuple[list[AuditedProduct], list[BrandApprovalItem], list[str]]:
     """Run deterministic contradiction checks + batched LLM audit & enrichment."""
     zero_info = _detect_zero_info_specs(raw_products)
@@ -255,6 +300,15 @@ def audit_and_enrich_products(
         {"name": f.get("name"), "options": (f.get("options") or [])[:15]}
         for f in listing_filters
     ]
+    known_filter_brands: list[str] = []
+    for f in listing_filters:
+        fn = str(f.get("name") or "").lower()
+        if any(tok in fn for tok in ("brand", "marke", "marca", "marque", "merk")):
+            for opt in f.get("options") or []:
+                s = str(opt).strip()
+                if len(s) >= 2:
+                    known_filter_brands.append(s)
+
     schema_dict = {
         "retailer_name": schema.retailer_name,
         "category_name": schema.category_name,
@@ -264,6 +318,7 @@ def audit_and_enrich_products(
 
     audited_by_n: dict[int, dict[str, Any]] = {}
     listing_issues: list[str] = []
+    internal_schema_notes: list[str] = []
     total_batches = (len(raw_products) + batch_size - 1) // batch_size
 
     for b_idx, start in enumerate(range(0, len(raw_products), batch_size), start=1):
@@ -292,9 +347,18 @@ def audit_and_enrich_products(
                     audited_by_n[int(item["n"])] = item
                 except (TypeError, ValueError):
                     continue
+        for sn in resp.get("schema_notes") or []:
+            sn_str = str(sn).strip()
+            if sn_str and sn_str not in internal_schema_notes:
+                internal_schema_notes.append(sn_str)
         for li in resp.get("listing_issues") or []:
             li_str = str(li).strip()
-            if li_str and li_str not in listing_issues:
+            if not li_str:
+                continue
+            if is_internal_schema_note(li_str):
+                if li_str not in internal_schema_notes:
+                    internal_schema_notes.append(li_str)
+            elif li_str not in listing_issues:
                 listing_issues.append(li_str)
 
     audited_products: list[AuditedProduct] = []
@@ -388,24 +452,56 @@ def audit_and_enrich_products(
                 fixes.append([str(fx[0]).strip(), str(fx[1]).strip()])
 
         dd = p_raw.get("dark_data") or {}
+        seller_names = list(dd.get("seller_names") or [])
         avail_cols = p_raw.get("available_colours") or []
         col_str = p_raw.get("colour") or (", ".join(avail_cols[:4]) if avail_cols else None)
         subtype = str(llm_item.get("subtype") or p_raw.get("retailer_product_type") or "Other").strip()
 
-        brand_val = str(p_raw.get("brand") or "").strip()
+        clean_name = strip_site_suffix(
+            str(p_raw.get("product_name") or p_raw.get("title") or p_raw.get("source_url")),
+            url=str(p_raw.get("source_url") or ""),
+            retailer_name=schema.retailer_name,
+        ) or str(p_raw.get("product_name") or p_raw.get("title") or p_raw.get("source_url"))
+
+        # Deterministic N/A enforcement for clearly non-applicable decision attrs (#21)
+        title_blob = f"{clean_name} {subtype} {p_raw.get('retailer_product_type') or ''}"
+        prod_text_blob = " ".join(
+            [
+                title_blob,
+                str(p_raw.get("description") or ""),
+                " ".join(str(x) for x in (p_raw.get("kv_pairs") or [])[:25]),
+                " ".join(str(x) for x in (dd.get("product_bullets") or [])[:10]),
+            ]
+        )
+        for attr_spec in schema.decision_attrs:
+            a_st = after_map.get(attr_spec.name)
+            if a_st and a_st.nba and not a_st.nap:
+                if _should_force_not_applicable(attr_spec, prod_text_blob, title_blob, after_map):
+                    today_map[attr_spec.name] = TodayAttributeState(st="nap", ev="")
+                    after_map[attr_spec.name] = AfterAttributeState(
+                        v="Not applicable",
+                        status="Not applicable",
+                        src="Not applicable",
+                        ev="",
+                        conf=1.0,
+                        nba=False,
+                        nap=True,
+                    )
+
+        brand_raw_cand = str(p_raw.get("brand") or "").strip()
         _bad_brands = {"unbranded", "generic", "n/a", "na", "none", "unknown", "-", "need brand approval", "not applicable"}
-        if not brand_val or brand_val.lower() in _bad_brands:
+        if not brand_raw_cand or brand_raw_cand.lower() in _bad_brands:
             for attr_k in ("Brand", "brand"):
                 a_br = after_map.get(attr_k)
                 t_br = today_map.get(attr_k)
                 for cand_br in (a_br.v if a_br and not a_br.nba and not a_br.nap else "", t_br.ev if t_br else ""):
                     cb = str(cand_br or "").strip()
                     if cb and len(cb) <= 60 and cb.lower() not in _bad_brands:
-                        brand_val = cb
+                        brand_raw_cand = cb
                         break
-                if brand_val and brand_val.lower() not in _bad_brands:
+                if brand_raw_cand and brand_raw_cand.lower() not in _bad_brands:
                     break
-        if not brand_val or brand_val.lower() in _bad_brands:
+        if not brand_raw_cand or brand_raw_cand.lower() in _bad_brands:
             _br_keys = {"brand", "brand name", "manufacturer", "manufacturer name", "make", "designer", "marke", "marca", "marque", "merk"}
             for pair in p_raw.get("kv_pairs") or []:
                 if "=" not in str(pair):
@@ -414,8 +510,20 @@ def audit_and_enrich_products(
                 if kp.strip().lower() in _br_keys:
                     cv = vp.strip()
                     if cv and len(cv) <= 60 and cv.lower() not in _bad_brands:
-                        brand_val = cv
+                        brand_raw_cand = cv
                         break
+
+        brand_val = (
+            resolve_product_brand(
+                brand_raw_cand or None,
+                product_name=clean_name,
+                url=str(p_raw.get("source_url") or ""),
+                known_brands=known_filter_brands,
+                retailer_name=schema.retailer_name,
+                seller_names=seller_names,
+            )
+            or ""
+        )
         if brand_val.lower() in _bad_brands:
             brand_val = ""
 
@@ -425,7 +533,7 @@ def audit_and_enrich_products(
             seg=str(p_raw.get("segment") or "Long tail"),
             sku=p_raw.get("sku"),
             brand=brand_val,
-            name=str(p_raw.get("product_name") or p_raw.get("title") or p_raw.get("source_url")),
+            name=clean_name,
             price=p_raw.get("price"),
             original_price=p_raw.get("original_price"),
             currency=str(p_raw.get("currency") or schema.currency_code),
@@ -446,44 +554,86 @@ def audit_and_enrich_products(
         )
         audited_products.append(prod)
 
-        # Build Brand Approval queue entries from missing (`nba=true`) and fix items
+        # Build clean, deduplicated Brand Approval queue (#21: no N/A, no already-on-page values, no schema notes)
+        queued_pairs: set[tuple[int, str]] = set()
+        filter_attr_names_low = {a.name.lower() for a in schema.filter_attrs}
         for attr_spec in schema.decision_attrs:
             a_st = after_map[attr_spec.name]
             if a_st.nba and not a_st.nap:
-                approval_queue.append(
-                    BrandApprovalItem(
-                        product_n=n,
-                        brand=prod.brand,
-                        product_name=prod.name,
-                        sku=prod.sku,
-                        attribute=attr_spec.name,
-                        action_type="missing_value",
-                        current_page_evidence=today_map[attr_spec.name].ev or a_st.ev,
-                        reason=a_st.src or "Attribute silent or unconfirmed on page",
-                        url=prod.url,
+                pair_key = (n, attr_spec.name.strip().lower())
+                if pair_key not in queued_pairs:
+                    queued_pairs.add(pair_key)
+                    approval_queue.append(
+                        BrandApprovalItem(
+                            product_n=n,
+                            brand=prod.brand,
+                            product_name=prod.name,
+                            sku=prod.sku,
+                            attribute=attr_spec.name,
+                            action_type="missing_value",
+                            current_page_evidence=today_map[attr_spec.name].ev or a_st.ev,
+                            reason=a_st.src or "Attribute silent or unconfirmed on page",
+                            url=prod.url,
+                        )
                     )
-                )
         for fx in fixes:
+            fx_attr = fx[0].strip()
+            fx_note = fx[1].strip()
+            fx_low = fx_attr.lower()
+            if not fx_attr or not fx_note or is_internal_schema_note(fx_note):
+                continue
+            # Skip Brand fixes when brand is already populated and no contradiction is cited
+            if fx_low == "brand" and prod.brand and not _CONFLICT_WORD_RE.search(fx_note):
+                continue
+            # Skip confirmed filter attributes unless a real contradiction is cited
+            if fx_low in filter_attr_names_low:
+                matched_key = next((k for k in after_map if k.lower() == fx_low), None)
+                if matched_key:
+                    t_f = today_map.get(matched_key)
+                    a_f = after_map.get(matched_key)
+                    if t_f and t_f.st == "filter" and a_f and not a_f.nba and not a_f.nap and not _CONFLICT_WORD_RE.search(fx_note):
+                        continue
+            pair_key = (n, fx_low)
+            if pair_key in queued_pairs:
+                continue
+            queued_pairs.add(pair_key)
             approval_queue.append(
                 BrandApprovalItem(
                     product_n=n,
                     brand=prod.brand,
                     product_name=prod.name,
                     sku=prod.sku,
-                    attribute=fx[0],
+                    attribute=fx_attr,
                     action_type="fix_contradiction",
-                    current_page_evidence=fx[1],
+                    current_page_evidence=fx_note,
                     reason="Contradiction or misclassification flagged for confirmation",
                     url=prod.url,
                 )
             )
 
+    if schema_notes_out is not None and internal_schema_notes:
+        schema_notes_out.extend(internal_schema_notes)
+
     _normalize_subtypes(audited_products)
     return audited_products, approval_queue, listing_issues
 
 
+def _canonical_subtype_key(text: str) -> str:
+    """Space/hyphen/plural-insensitive key so 'Cordless lawnmowers' == 'Cordless lawn mowers' (#12)."""
+    low = re.sub(r"[^a-z0-9]+", "", (text or "").lower())
+    if not low:
+        return "other"
+    if low.endswith("ies") and len(low) > 5:
+        return low[:-3] + "y"
+    if re.search(r"(?:ches|shes|xes|sses|zes)$", low) and len(low) > 5:
+        return low[:-2]
+    if low.endswith("s") and not low.endswith("ss") and len(low) > 4:
+        return low[:-1]
+    return low
+
+
 def _normalize_subtypes(products: list[AuditedProduct]) -> None:
-    """Collapse singular/plural variants and strip verbose conflict clauses in product subtypes."""
+    """Collapse spacing, hyphenation, and singular/plural variants into one spelling per product type (#12)."""
     if not products:
         return
 
@@ -496,20 +646,22 @@ def _normalize_subtypes(products: list[AuditedProduct]) -> None:
             sub = " ".join(words[:3]).strip()
         cleaned_raw.append(sub or "Other")
 
-    # Map lowercase forms -> preferred display label (preferring plural when both 'X' and 'Xs' appear)
-    counts = Counter(s.lower() for s in cleaned_raw)
-    canonical_display: dict[str, str] = {}
-    for s in cleaned_raw:
-        low = s.lower()
-        if low not in canonical_display:
-            canonical_display[low] = s[:1].upper() + s[1:] if s else "Other"
+    # Group variants by space/hyphen/plural-insensitive canonical key
+    group_variants: dict[str, Counter[str]] = {}
+    for sub in cleaned_raw:
+        disp = sub[:1].upper() + sub[1:] if sub else "Other"
+        ckey = _canonical_subtype_key(disp)
+        group_variants.setdefault(ckey, Counter())[disp] += 1
 
-    plural_merge: dict[str, str] = {}
-    for low in list(counts):
-        if not low.endswith("s") and f"{low}s" in counts:
-            plural_merge[low] = canonical_display[f"{low}s"]
-        else:
-            plural_merge[low] = canonical_display[low]
+    winner_by_key: dict[str, str] = {}
+    for ckey, counter in group_variants.items():
+        # Prefer plural form when tied, most frequent overall, then fewer tokens
+        best = sorted(
+            counter.items(),
+            key=lambda kv: (-kv[1], 0 if kv[0].lower().endswith("s") else 1, len(kv[0].split()), kv[0].lower()),
+        )[0][0]
+        winner_by_key[ckey] = best
 
     for p, sub in zip(products, cleaned_raw):
-        p.subtype = plural_merge.get(sub.lower(), sub)
+        ckey = _canonical_subtype_key(sub)
+        p.subtype = winner_by_key.get(ckey, sub)

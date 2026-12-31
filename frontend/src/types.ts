@@ -98,6 +98,9 @@ export interface SearchQueryResult {
   after_found: number[];
   reason: string;
   simulated: boolean;
+  capture_status?: 'ok' | 'failed_capture' | 'high_unconfirmed';
+  capture_warning?: string | null;
+  unconfirmed_pct?: number;
 }
 
 export interface BrandApprovalItem {
@@ -198,7 +201,8 @@ export interface DashboardMeta {
   detected_language_name?: string | null;
   has_english_translation?: boolean;
   search_mode: 'simulated' | 'live' | 'hybrid';
-  model_used: string;
+  category_scope?: string | null;
+  export_filename?: string | null;
   generated_at: string;
 }
 

@@ -793,6 +793,7 @@ class WebApp:
 
                 meta = data.setdefault("meta", {})
                 if isinstance(meta, dict):
+                    meta.pop("model_used", None)
                     if not meta.get("retailer_logo_url"):
                         meta["retailer_logo_url"] = f"./api/runs/{run_id}/logo"
                     if not meta.get("detected_language"):
@@ -800,7 +801,9 @@ class WebApp:
                         meta["detected_language"] = d_code
                         meta["detected_language_name"] = d_name
                     meta["has_english_translation"] = ctx.dashboard_data_en_path.exists()
-                return _json_response(HTTPStatus.OK, data)
+                from darkdata_scraper.phase2.dashboard_renderer import sanitize_client_payload
+
+                return _json_response(HTTPStatus.OK, sanitize_client_payload(data))
             return (
                 HTTPStatus.OK,
                 "application/json; charset=utf-8",
@@ -820,8 +823,22 @@ class WebApp:
             ctx = RunContext(run_id=run_id, runs_root=self.runs_root)
             if not ctx.dashboard_html_path.exists():
                 return _json_response(HTTPStatus.NOT_FOUND, {"error": "Phase 2 dashboard HTML not generated yet"})
+            download_name = f"{run_id}_dark_data_dashboard.html"
+            if ctx.dashboard_data_path.exists():
+                dd = _read_json(ctx.dashboard_data_path)
+                if isinstance(dd, dict) and isinstance(dd.get("meta"), dict):
+                    meta_dd = dd["meta"]
+                    if meta_dd.get("export_filename"):
+                        download_name = str(meta_dd["export_filename"])
+                    elif meta_dd.get("retailer_name") or meta_dd.get("category_name"):
+                        from darkdata_scraper.phase2.dashboard_renderer import build_client_dashboard_filename
+
+                        download_name = build_client_dashboard_filename(
+                            str(meta_dd.get("retailer_name") or ""),
+                            str(meta_dd.get("category_name") or ""),
+                        )
             extra_headers = (
-                {"Content-Disposition": f'attachment; filename="{run_id}_dark_data_dashboard.html"'}
+                {"Content-Disposition": f'attachment; filename="{download_name}"'}
                 if "download=1" in (urlparse(raw_path).query or "")
                 else {}
             )
@@ -1373,6 +1390,31 @@ class WebApp:
             else:
                 core_product_types = []
 
+            from darkdata_scraper.models import CategoryScope
+
+            raw_excl = body.get("exclude_product_types")
+            if isinstance(raw_excl, str):
+                exclude_types = [t.strip() for t in raw_excl.split(",") if t.strip()]
+            elif isinstance(raw_excl, list):
+                exclude_types = [str(t).strip() for t in raw_excl if str(t).strip()]
+            else:
+                exclude_types = []
+            scope_note = str(body.get("category_scope_note") or "").strip()
+            cat_scope: CategoryScope | None = None
+            raw_scope_obj = body.get("category_scope")
+            if isinstance(raw_scope_obj, dict):
+                cand = CategoryScope.model_validate(raw_scope_obj)
+                if not cand.is_empty():
+                    cat_scope = cand
+            elif scope_note or exclude_types or core_product_types:
+                cand = CategoryScope(
+                    scope_note=scope_note,
+                    include_types=core_product_types,
+                    exclude_types=exclude_types,
+                )
+                if not cand.is_empty():
+                    cat_scope = cand
+
             try:
                 job = self.job_manager.start_job(
                     url=url,
@@ -1383,6 +1425,7 @@ class WebApp:
                     limit=limit,
                     expected_text=expected_text,
                     core_product_types=core_product_types,
+                    category_scope=cat_scope,
                 )
             except (ValueError, FileNotFoundError) as exc:
                 return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})

@@ -53,8 +53,145 @@ Return ONLY a valid JSON object:
 Rules:
 - Every attribute key in `required_criteria` and `excluded_criteria` MUST match a `name` in `decision_attrs`!
 - Every value in `required_criteria` and `excluded_criteria` MUST come from that attribute's `allowed_values`!
+- Write every query `q` the way a real shopper types into a search bar (e.g. "mower with 50 litre grass box", "40cm cordless lawnmower", "3 seater velvet sofa") — NEVER copy filter-range bucket strings or range dashes like "45–54L", "30-40cm", "100–140mm", en-dashes (–), or em-dashes (—). Keep `required_criteria` mapped to the matching canonical `allowed_values` bucket.
 - Include at least 1 Short query per decision_attr (choosing values well-represented in `attribute_value_counts` whenever non-empty).
 - Every Detailed Combination query MUST combine attribute values that actually co-occur in `observed_combinations` / `attribute_value_counts` (so the query matches >= 1 product in the audited sample rather than returning empty intersections), plus at least 1 negative-constraint query using `excluded_criteria` if applicable."""
+
+
+_QUERY_RANGE_RE = re.compile(
+    r"\b(\d+(?:\.\d+)?)\s*[-–—]\s*(\d+(?:\.\d+)?)\s*(litres?|liters?|l|ml|cm|mm|m|in(?:ch(?:es)?)?|\"|w|kw|v|kg|g|db|seater|seaters|ah|wh|ft)?\b",
+    re.I,
+)
+
+
+def _sanitize_shopper_query(raw_q: str) -> str:
+    """Convert filter-range bucket strings (e.g. '45–54L grass box') into natural shopper queries."""
+    text = re.sub(r"\s+", " ", (raw_q or "")).strip()
+    if not text:
+        return text
+
+    def _replace_range(m: re.Match[str]) -> str:
+        low_s, high_s, unit = m.group(1), m.group(2), m.group(3) or ""
+        try:
+            low_f = float(low_s)
+            high_f = float(high_s)
+        except ValueError:
+            return m.group(0)
+        if low_f > high_f:
+            low_f, high_f = high_f, low_f
+        mid = (low_f + high_f) / 2.0
+        if unit.lower() in {"seater", "seaters"}:
+            num_str = str(int(low_f))
+        elif abs(mid - round(mid)) < 0.05 or (high_f - low_f) >= 2:
+            rounded = int(round(mid))
+            # Snap clean multiples of 5 when spanning >= 8 (e.g. 45-54L -> 50L)
+            if (high_f - low_f) >= 8 and rounded >= 10:
+                rounded = int(round(rounded / 5.0) * 5)
+            num_str = str(rounded)
+        else:
+            num_str = f"{mid:.1f}".rstrip("0").rstrip(".")
+        if not unit:
+            return num_str
+        if unit.lower() in {"seater", "seaters", "litre", "litres", "liter", "liters"}:
+            return f"{num_str} {unit}"
+        return f"{num_str}{unit}"
+
+    text = _QUERY_RANGE_RE.sub(_replace_range, text)
+    text = re.sub(r"\s*[–—]\s*", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _detect_round_search_caps(
+    live_entries: list[tuple[SearchQueryResult, list[str], int]],
+    on_event: Callable[[str], None] | None = None,
+) -> list[str]:
+    """Detect suspiciously uniform round-number live search result counts (e.g. all = 50)."""
+    warnings: list[str] = []
+    if len(live_entries) < 3:
+        return warnings
+    counts = Counter(q.n_results for q, _, _ in live_entries if q.n_results >= 20 and q.n_results % 10 == 0)
+    if not counts:
+        return warnings
+    top_cap, top_freq = counts.most_common(1)[0]
+    if (top_freq / len(live_entries)) >= 0.80:
+        msg = (
+            f"Round-number search result cap: {top_freq}/{len(live_entries)} live queries "
+            f"returned exactly {top_cap} results."
+        )
+        warnings.append(msg)
+        if on_event is not None:
+            on_event(f"[WARN] {msg}")
+    return warnings
+
+
+def _flag_search_capture_issues(
+    results: list[SearchQueryResult],
+    live_meta_by_id: dict[str, tuple[list[str], int]],
+    on_event: Callable[[str], None] | None = None,
+) -> list[SearchQueryResult]:
+    """Flag failed live captures (#15) and >50% unconfirmed queries (#16)."""
+    if not results:
+        return results
+
+    # 1. Detect identical result sets across >= 3 live queries (search parameter likely ignored)
+    failed_identical_ids: set[str] = set()
+    live_ids = [q.id for q in results if not q.simulated and q.id in live_meta_by_id]
+    live_by_id = {q.id: q for q in results if not q.simulated}
+    if len(live_ids) >= 3:
+        for i, qid_a in enumerate(live_ids):
+            urls_a = set(live_meta_by_id[qid_a][0][:5])
+            if len(urls_a) < 2:
+                continue
+            cluster = {qid_a}
+            n_a = live_by_id[qid_a].n_results
+            for qid_b in live_ids[i + 1 :]:
+                urls_b = set(live_meta_by_id[qid_b][0][:5])
+                if len(urls_b) < 2:
+                    continue
+                jacc = len(urls_a & urls_b) / max(1, len(urls_a | urls_b))
+                same_n = n_a > 0 and n_a == live_by_id[qid_b].n_results
+                if jacc >= 0.70 or (same_n and jacc >= 0.50):
+                    cluster.add(qid_b)
+            if len(cluster) >= 3:
+                failed_identical_ids.update(cluster)
+
+    flagged_out: list[SearchQueryResult] = []
+    for q in results:
+        total_rows = len(q.rows)
+        n_count = sum(1 for r in q.rows if r.verdict == "N")
+        m_count = sum(1 for r in q.rows if r.verdict == "M")
+        unconf_pct = int(round((n_count / total_rows) * 100.0)) if total_rows > 0 else 0
+
+        status: str = "ok"
+        warning: str | None = None
+
+        if q.id in failed_identical_ids:
+            status = "failed_capture"
+            warning = "Live search returned identical results across different queries (search parameter likely ignored)"
+        elif not q.simulated and q.id in live_meta_by_id:
+            _, off_cat_count = live_meta_by_id[q.id]
+            pilot_hits = sum(1 for r in q.rows if r.pilot_n is not None)
+            if total_rows >= 5 and (off_cat_count / total_rows) >= 0.70 and m_count == 0 and pilot_hits == 0:
+                status = "failed_capture"
+                warning = "Live search returned off-category or generic fallback results"
+
+        if status == "ok" and total_rows > 0 and (n_count / total_rows) > 0.50:
+            status = "high_unconfirmed"
+            warning = f"{n_count} of {total_rows} results unconfirmed ({unconf_pct}%) — match rate withheld"
+
+        if status != "ok" and on_event is not None:
+            on_event(f"[WARN] Search query '{q.q}' flagged ({status}): {warning}")
+
+        flagged_out.append(
+            q.model_copy(
+                update={
+                    "capture_status": status,
+                    "capture_warning": warning,
+                    "unconfirmed_pct": unconf_pct,
+                }
+            )
+        )
+    return flagged_out
 
 
 def _tokenize(text: str, *, drop_stopwords: bool = True) -> list[str]:
@@ -294,15 +431,15 @@ def simulate_single_query(
     )
 
 
-def _try_live_search_for_query(
+def _try_live_search_with_meta(
     query: SearchQueryResult,
     schema: CategorySchema,
     products: list[AuditedProduct],
     llm_client: Phase2LLMClient,
     orch_client: OrchestratorClient,
     run_id: str,
-) -> SearchQueryResult | None:
-    """Attempt live site search via Orchestrator and grade top-10 organic PDPs; return None if blocked."""
+) -> tuple[SearchQueryResult, list[str], int] | None:
+    """Attempt live site search via Orchestrator; return (result, top_urls, off_category_count) or None."""
     if not schema.search_url_template or "{q}" not in schema.search_url_template:
         return None
     from bs4 import BeautifulSoup
@@ -376,8 +513,13 @@ def _try_live_search_for_query(
     sim = simulate_single_query(query, products, schema, total_catalog=max(len(products), 50))
     grade_resp = call_phase2_json(
         llm_client,
-        "Grade top-10 live e-commerce search results for a query as 'M' (Match), 'N' (Not confirmed), or 'W' (Wrong). Return ONLY JSON: {\"rows\": [{\"rank\": 1, \"product_name\": \"...\", \"verdict\": \"M|N|W\", \"why\": \"...\"}]}",
+        (
+            "Grade top-10 live e-commerce search results for a query as 'M' (Match), 'N' (Not confirmed), or 'W' (Wrong). "
+            "Set 'off_category': true when the product belongs to an unrelated category. "
+            "Return ONLY JSON: {\"rows\": [{\"rank\": 1, \"product_name\": \"...\", \"verdict\": \"M|N|W\", \"why\": \"...\", \"off_category\": false}]}"
+        ),
         {
+            "category": schema.category_name,
             "query": query.q,
             "required_criteria": query.required_criteria,
             "excluded_criteria": query.excluded_criteria,
@@ -392,6 +534,7 @@ def _try_live_search_for_query(
         p.url.split("#")[0].split("?")[0].rstrip("/").split("/")[-1].lower(): p.n
         for p in products
     }
+    products_by_n = {p.n: p for p in products}
 
     live_pos_map: dict[str, int] = {}
     cand_pilot_by_rank: dict[int, int | None] = {}
@@ -403,20 +546,30 @@ def _try_live_search_for_query(
             live_pos_map[str(p_n)] = rank_idx
 
     rows: list[SearchResultRow] = []
+    off_category_count = 0
     for idx, r in enumerate(grade_resp.get("rows") or [], start=1):
         if not isinstance(r, dict):
             continue
         v = str(r.get("verdict") or "N").strip().upper()
         if v not in {"M", "N", "W"}:
             v = "N"
+        why_txt = str(r.get("why") or "")
+        if bool(r.get("off_category")):
+            off_category_count += 1
         row_rank = int(r.get("rank") or idx)
+        pilot_n = cand_pilot_by_rank.get(row_rank)
+        # Ground-truth override: use full audited PDP specs instead of title-only guessing (#16)
+        if pilot_n is not None and pilot_n in products_by_n:
+            gt_v, gt_why = grade_product_against_query(products_by_n[pilot_n], query)
+            v = gt_v
+            why_txt = gt_why
         rows.append(
             SearchResultRow(
                 rank=row_rank,
                 product_name=str(r.get("product_name") or (candidates[idx - 1]["title"] if idx - 1 < len(candidates) else ""))[:140],
                 verdict=v,  # type: ignore[arg-type]
-                why=str(r.get("why") or ""),
-                pilot_n=cand_pilot_by_rank.get(row_rank),
+                why=why_txt,
+                pilot_n=pilot_n,
             )
         )
     if not rows:
@@ -429,7 +582,7 @@ def _try_live_search_for_query(
     live_total = _extract_total_count(soup, min_count=max(2, len(candidates))) or max(len(candidates), sim.n_results)
     live_reason = _summarize_top_rows_reason(rows[:10])
 
-    return sim.model_copy(
+    result_obj = sim.model_copy(
         update={
             "n_results": live_total,
             "rows": rows[:10],
@@ -438,6 +591,20 @@ def _try_live_search_for_query(
             "simulated": False,
         }
     )
+    return result_obj, [c["url"] for c in candidates[:10]], off_category_count
+
+
+def _try_live_search_for_query(
+    query: SearchQueryResult,
+    schema: CategorySchema,
+    products: list[AuditedProduct],
+    llm_client: Phase2LLMClient,
+    orch_client: OrchestratorClient,
+    run_id: str,
+) -> SearchQueryResult | None:
+    """Backward-compatible wrapper returning SearchQueryResult or None."""
+    out = _try_live_search_with_meta(query, schema, products, llm_client, orch_client, run_id)
+    return out[0] if out is not None else None
 
 
 def generate_and_run_search_audit(
@@ -517,7 +684,7 @@ def generate_and_run_search_audit(
             SearchQueryResult(
                 id=str(item.get("id") or f"Q{idx}"),
                 attr=attr_lbl,
-                q=str(item["q"]).strip(),
+                q=_sanitize_shopper_query(str(item["q"]).strip()),
                 kind=kind,  # type: ignore[arg-type]
                 required_criteria=req_clean,
                 excluded_criteria=excl_clean,
@@ -545,24 +712,34 @@ def generate_and_run_search_audit(
 
     orch_client = OrchestratorClient(OrchestratorConfig()) if search_mode == "live" else None
     results: list[SearchQueryResult] = []
+    live_entries: list[tuple[SearchQueryResult, list[str], int]] = []
+    live_meta_by_id: dict[str, tuple[list[str], int]] = {}
     live_hits = 0
     sim_hits = 0
 
     for q_obj in generated:
-        live_res = None
+        live_out = None
         if orch_client is not None:
             try:
-                live_res = _try_live_search_for_query(
+                live_out = _try_live_search_with_meta(
                     q_obj, schema, audited_products, llm_client, orch_client, run_id
                 )
             except Exception:
-                live_res = None
-        if live_res is not None:
+                live_out = None
+        if live_out is not None:
+            live_res, top_urls, off_cat_cnt = live_out
             results.append(live_res)
+            live_entries.append((live_res, top_urls, off_cat_cnt))
+            live_meta_by_id[live_res.id] = (top_urls, off_cat_cnt)
             live_hits += 1
         else:
             results.append(simulate_single_query(q_obj, audited_products, schema, total_catalog=total_catalog))
             sim_hits += 1
+
+    # Detect round-number live search caps (#2) — backend log warning only
+    _detect_round_search_caps(live_entries, on_event=on_event)
+    # Flag failed captures (#15) and >50% unconfirmed queries (#16)
+    results = _flag_search_capture_issues(results, live_meta_by_id, on_event=on_event)
 
     # Populate per-product cross-links (product.sr)
     for prod in audited_products:

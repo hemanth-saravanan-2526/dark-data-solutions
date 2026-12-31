@@ -27,7 +27,7 @@ from darkdata_scraper.discovery.page_fetcher import (
 )
 from darkdata_scraper.extraction.content_extractor import extract_run_contents
 from darkdata_scraper.extraction.rule_synthesizer import synthesize_site_rules_for_run
-from darkdata_scraper.models import RunSummary
+from darkdata_scraper.models import CategoryScope, RunSummary
 from darkdata_scraper.orchestrator.batch_runner import load_urls_from_txt, run_batch_fetch
 from darkdata_scraper.orchestrator.client import OrchestratorClient
 from darkdata_scraper.orchestrator.fallback import write_fallback_summary
@@ -85,6 +85,12 @@ def discover(
     core_types: Optional[str] = typer.Option(
         None, "--core-types", help="Comma-separated core product types (e.g. 'Boots,Wellies')"
     ),
+    scope: Optional[str] = typer.Option(
+        None, "--scope", help="Optional agreed category scope note (e.g. 'Adult mountain bikes only')"
+    ),
+    exclude_types: Optional[str] = typer.Option(
+        None, "--exclude-types", help="Comma-separated excluded product types (e.g. 'e-MTBs,kids bikes')"
+    ),
     from_full_list: Optional[Path] = typer.Option(
         None, "--from-full-list", help="Reuse an existing category_full_list.json without re-crawling"
     ),
@@ -98,6 +104,18 @@ def discover(
     if max_pages is not None:
         profile.discovery.max_pages = max_pages
 
+    parsed_core = _parse_core_types(core_types)
+    parsed_excl = _parse_core_types(exclude_types)
+    cat_scope = None
+    if scope or parsed_excl or parsed_core:
+        cand_scope = CategoryScope(
+            scope_note=(scope or "").strip(),
+            include_types=list(parsed_core or []),
+            exclude_types=list(parsed_excl or []),
+        )
+        if not cand_scope.is_empty():
+            cat_scope = cand_scope
+
     orch_cfg = OrchestratorConfig()
     fetcher = _build_listing_fetcher(mode, run_ctx.run_id, orch_cfg, fixtures_dir)
     verifier = _build_fetch_client(mode, orch_cfg, fixtures_dir) if mode in {"live", "mock"} else None
@@ -107,9 +125,10 @@ def discover(
         fetcher,
         profile,
         expected_text=expected_text,
-        core_product_types=_parse_core_types(core_types),
+        core_product_types=parsed_core,
         pdp_verifier_client=verifier,
         from_full_list=from_full_list,
+        category_scope=cat_scope,
     )
 
     table = Table(title=f"Stage 1 Discovery ({run_ctx.run_id})")
@@ -248,6 +267,12 @@ def run(
     core_types: Optional[str] = typer.Option(
         None, "--core-types", help="Comma-separated core product types (e.g. 'Boots,Wellies')"
     ),
+    scope: Optional[str] = typer.Option(
+        None, "--scope", help="Optional agreed category scope note (e.g. 'Adult mountain bikes only')"
+    ),
+    exclude_types: Optional[str] = typer.Option(
+        None, "--exclude-types", help="Comma-separated excluded product types (e.g. 'e-MTBs,kids bikes')"
+    ),
     from_full_list: Optional[Path] = typer.Option(
         None, "--from-full-list", help="Reuse an existing category_full_list.json without re-crawling"
     ),
@@ -264,6 +289,18 @@ def run(
         profile.discovery.max_pages = max_pages
     orch_cfg = OrchestratorConfig(concurrency=concurrency)
 
+    parsed_core = _parse_core_types(core_types)
+    parsed_excl = _parse_core_types(exclude_types)
+    cat_scope = None
+    if scope or parsed_excl or parsed_core:
+        cand_scope = CategoryScope(
+            scope_note=(scope or "").strip(),
+            include_types=list(parsed_core or []),
+            exclude_types=list(parsed_excl or []),
+        )
+        if not cand_scope.is_empty():
+            cat_scope = cand_scope
+
     listing_fetcher = _build_listing_fetcher(mode, run_ctx.run_id, orch_cfg, fixtures_dir)
     fetch_client = _build_fetch_client(mode, orch_cfg, fixtures_dir)
     cli_app_cfg = load_app_config()
@@ -273,11 +310,12 @@ def run(
         listing_fetcher,
         profile,
         expected_text=expected_text,
-        core_product_types=_parse_core_types(core_types),
+        core_product_types=parsed_core,
         pdp_verifier_client=fetch_client,
         from_full_list=from_full_list,
         llm_config=LLMConfig() if mode != "mock" else None,
         enable_auto_category_relevance=cli_app_cfg.enable_auto_category_relevance if mode != "mock" else False,
+        category_scope=cat_scope,
     )
     if discovery_res.sampled_count == 0:
         console.print(

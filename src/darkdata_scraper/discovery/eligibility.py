@@ -19,6 +19,10 @@ from darkdata_scraper.discovery.pdp_classifier import (
     extract_product_id,
 )
 from darkdata_scraper.discovery.sampler import compute_target_ranks
+from darkdata_scraper.extraction.brand_utils import (
+    resolve_product_brand,
+    strip_site_suffix,
+)
 from darkdata_scraper.extraction.pre_extractors import ParsedPage, parse_html_page
 from darkdata_scraper.models import (
     CatalogListItem,
@@ -123,6 +127,82 @@ _BASE_COLOURS = frozenset(
         "animal",
         "snake",
         "neutral",
+        "anthracite",
+        "graphite",
+        "turquoise",
+        "petrol",
+        "cinder",
+        "ochre",
+        "amber",
+        "copper",
+        "bronze",
+        "champagne",
+        "oak",
+        "walnut",
+        "ash",
+        "birch",
+        "pewter",
+        "gunmetal",
+        "denim",
+        "sky",
+        "royal",
+        "midnight",
+        "moss",
+        "pine",
+        "spruce",
+        "fern",
+        "mauve",
+        "fuchsia",
+        "berry",
+        "peach",
+        "apricot",
+        "salmon",
+        "brick",
+        "caramel",
+        "mocha",
+        "latte",
+        "oat",
+        "linen",
+        "chalk",
+        "pearl",
+        "bone",
+        "alabaster",
+        "jet",
+        "onyx",
+        "obsidian",
+        "carbon",
+        "titanium",
+        "chrome",
+        "nickel",
+        "brass",
+        "platinum",
+        "rosewood",
+        "noir",
+        "blanc",
+        "gris",
+        "vert",
+        "bleu",
+        "rouge",
+        "jaune",
+        "marron",
+        "schwarz",
+        "weiss",
+        "grau",
+        "grun",
+        "blau",
+        "rot",
+        "braun",
+        "negro",
+        "blanco",
+        "verde",
+        "azul",
+        "rojo",
+        "zwart",
+        "wit",
+        "grijs",
+        "groen",
+        "blauw",
+        "rood",
     }
 )
 _ACCESSORY_NOUNS = frozenset(
@@ -273,6 +353,62 @@ def _infer_capped_brand_from_text(
     return None
 
 
+_UNIT_MODEL_CODE_RE = re.compile(
+    r"^\d+(?:\.\d+)?(?:v|w|kw|l|ml|kg|g|cm|mm|m|in|hz|ah|wh|oz|ft|yd|mah|db|bar|psi)$",
+    re.I,
+)
+_ALNUM_MODEL_CODE_RE = re.compile(
+    r"\b(?=[A-Za-z0-9 -]*\d)(?=[A-Za-z0-9 -]*[A-Za-z])([A-Za-z]{2,8}[\s-]?\d{2,5}[A-Za-z]?|\d[A-Za-z]{2,5}\d{2,5}[A-Za-z]?)\b"
+)
+_SIZE_VARIANT_RE = re.compile(
+    r"\b(?:\d+(?:\.\d+)?\s*(?:\"|''|”|inch(?:es)?|in|cm|mm)|"
+    r"\d+\s*[-–]?\s*seater|"
+    r"size\s+(?:xxs|xs|s|m|l|xl|xxl|xxxl|\d{1,2})|"
+    r"xxs|xs|xxl|xxxl)\b",
+    re.I,
+)
+_COMMON_DESCRIPTOR_PREFIX_CODES = frozenset(
+    {
+        "mk1", "mk2", "mk3", "sp1", "sp2", "pack2", "pack3", "pack4", "set2", "set3", "set4",
+        "x2", "x3", "x4", "2in1", "3in1", "4in1",
+    }
+)
+
+
+def _extract_model_code(
+    title: str | None,
+    brand_canonical: str | None = None,
+    url: str = "",
+) -> str | None:
+    """Extract a normalized alphanumeric model identifier (e.g. 'EXPL 100' -> 'expl100')."""
+    if not title:
+        return None
+    cleaned = strip_site_suffix(title, url=url) or title
+    if brand_canonical:
+        cleaned = re.sub(rf"^{re.escape(brand_canonical)}\b", "", cleaned, flags=re.I).strip()
+    for m in _ALNUM_MODEL_CODE_RE.finditer(cleaned):
+        raw_code = m.group(1).strip()
+        compact = re.sub(r"[\s-]+", "", raw_code).lower()
+        if len(compact) < 4 or _UNIT_MODEL_CODE_RE.match(compact):
+            continue
+        if compact in _COMMON_DESCRIPTOR_PREFIX_CODES:
+            continue
+        # Reject pure size/dimension strings with unit prefix like 'x100' or 'size10'
+        if re.fullmatch(r"(?:size|pack|set|qty|age|gen|yr|year|ver|vol|no|num)\d+", compact):
+            continue
+        return compact
+    return None
+
+
+def _is_near_duplicate_model(tokens_a: set[str], tokens_b: set[str]) -> bool:
+    """Return True when two same-brand titles share >=85% of their normalized non-variant tokens."""
+    if len(tokens_a) < 3 or len(tokens_b) < 3:
+        return False
+    inter = len(tokens_a & tokens_b)
+    union = len(tokens_a | tokens_b)
+    return union > 0 and (inter / union) >= 0.85
+
+
 def normalize_style_key(
     title: str | None,
     url: str,
@@ -280,14 +416,14 @@ def normalize_style_key(
     dynamic_colours: set[str] | None = None,
 ) -> str:
     """
-    Build a colour-agnostic style key (Rule 5b) so different colourways of the same
-    model collapse to the same key while distinct models keep unique keys.
+    Build a colour- and size-agnostic style key (Rule 5b) so different colourways or
+    sizes of the same model collapse to the same key while distinct models keep unique keys.
     """
     colour_vocab = set(_BASE_COLOURS)
     if dynamic_colours:
         colour_vocab.update(c.lower() for c in dynamic_colours if c)
 
-    source = (title or "").strip()
+    source = (strip_site_suffix(title, url=url) or "").strip()
     if not source:
         segs = [s for s in urlparse(url).path.strip("/").split("/") if s]
         slug = segs[1] if len(segs) >= 3 and segs[-2].lower() in {"prd", "p", "pd", "item"} else (segs[-1] if segs else "")
@@ -299,8 +435,11 @@ def normalize_style_key(
     if brand_canonical and text.startswith(f"{brand_canonical.lower()} "):
         text = text[len(brand_canonical) :].strip(" -–|:")
 
-    # Strip trailing 'in <colour>' / '- <colour>' / ', <colour>' clauses
-    m_in = re.search(r"\s+(?:in|with|[-–,])\s+([a-z/& ]+)$", text)
+    # Strip size/wheel/dimension variant tokens before colour stripping
+    text = _SIZE_VARIANT_RE.sub(" ", text)
+
+    # Strip trailing 'in <colour>' / '- <colour>' / '/ <colour>' / ', <colour>' clauses
+    m_in = re.search(r"\s+(?:in|with|[-–—/,])\s+([a-z/& ]+)$", text)
     if m_in:
         tail_words = [w for w in re.split(r"[\s/&]+", m_in.group(1).strip()) if w]
         if tail_words and all(w in colour_vocab or w in _COLOUR_MODIFIERS for w in tail_words):
@@ -586,56 +725,26 @@ def extract_pdp_price_status(page: ParsedPage) -> tuple[bool, bool, str]:
     return False, explicitly_unavailable, "no_price_found"
 
 
-def extract_pdp_brand(page: ParsedPage) -> str | None:
-    """Extract brand name from JSON-LD, meta tags, spec table, or product headers on a loaded PDP."""
-    for script in page.soup.find_all("script", type=re.compile(r"ld\+json", re.I)):
-        try:
-            payload = json.loads(script.string or "")
-        except json.JSONDecodeError:
-            continue
-        stack = [payload]
-        while stack:
-            node = stack.pop()
-            if isinstance(node, list):
-                stack.extend(node)
-            elif isinstance(node, dict):
-                if str(node.get("@type") or "").lower() == "product":
-                    cleaned = _clean_brand_text(node.get("brand"))
-                    if cleaned:
-                        return cleaned
-                for v in node.values():
-                    if isinstance(v, (dict, list)):
-                        stack.append(v)
-
-    for m_name in ("product:brand", "og:brand", "brand"):
-        meta = page.soup.find("meta", attrs={"property": m_name}) or page.soup.find("meta", attrs={"name": m_name})
-        if meta and meta.get("content"):
-            cleaned = _clean_brand_text(meta["content"])
-            if cleaned:
-                return cleaned
-
-    for spec_k, spec_v in (page.specifications or {}).items():
-        if str(spec_k).strip().lower() in _BRAND_SPEC_KEYS:
-            cleaned = _clean_brand_text(spec_v)
-            if cleaned:
-                return cleaned
-
-    for pair in page.kv_pairs:
-        if "=" not in pair:
-            continue
-        k_part, v_part = pair.split("=", 1)
-        if k_part.strip().lower() in _BRAND_SPEC_KEYS:
-            cleaned = _clean_brand_text(v_part)
-            if cleaned:
-                return cleaned
-
-    for sel in ("[itemprop='brand']", "[data-testid*='brand' i]", "[class*='product-brand' i]"):
-        el = page.soup.select_one(sel)
-        if el:
-            cleaned = _clean_brand_text(el.get_text(" ", strip=True))
-            if cleaned:
-                return cleaned
-    return None
+def extract_pdp_brand(
+    page: ParsedPage,
+    *,
+    product_name: str | None = None,
+    url: str = "",
+    known_brands: list[str] | None = None,
+) -> str | None:
+    """Extract seller-free brand name from JSON-LD, meta tags, spec table, DOM, or title."""
+    eff_name = product_name
+    if not eff_name:
+        h1_el = page.soup.find("h1")
+        eff_name = (h1_el.get_text(" ", strip=True) if h1_el else None) or page.title
+    return resolve_product_brand(
+        None,
+        product_name=eff_name,
+        page=page,
+        url=url or page.url,
+        known_brands=known_brands,
+        seller_names=getattr(page, "seller_names", None),
+    )
 
 
 def extract_pdp_product_type(page: ParsedPage) -> str | None:
@@ -888,8 +997,27 @@ def select_eligible_25(
     picked_ids: set[str] = set()
     picked_swatch_ids: set[str] = set()
     picked_style_keys: set[str] = set()
+    picked_model_codes: set[tuple[str, str]] = set()
+    picked_brand_token_sets: dict[str, list[set[str]]] = {}
     brand_counts: Counter[str] = Counter()
     verify_cache: dict[str, tuple[bool, str, str, ParsedPage | None, FetchResult | None]] = {}
+
+    def _is_duplicate_variant(
+        brand_key: str | None,
+        style_key: str,
+        model_code: str | None,
+    ) -> str | None:
+        if style_key in picked_style_keys:
+            return f"Repeated style key '{style_key}' in another colour/size"
+        b_norm = (brand_key or "").lower()
+        if model_code and (b_norm, model_code) in picked_model_codes:
+            return f"Repeated model code '{model_code}' for brand '{b_norm or 'unknown'}'"
+        if b_norm:
+            cand_toks = set(style_key.split())
+            for prev_toks in picked_brand_token_sets.get(b_norm, []):
+                if _is_near_duplicate_model(cand_toks, prev_toks):
+                    return f"Near-duplicate model title for brand '{b_norm}'"
+        return None
 
     can_verify_live = pdp_verifier_client is not None and settings.enforce_page_load_check
     effective_require_price = bool(getattr(settings, "require_pdp_price", True))
@@ -908,20 +1036,23 @@ def select_eligible_25(
             seg_start, seg_end = 1, n_unique
 
         order = _segment_candidate_order(slot.rank, seg_start, seg_end)
-        chosen: tuple[CatalogListItem, str | None, str, str | None, bool, ParsedPage | None, FetchResult | None] | None = None
+        chosen: tuple[CatalogListItem, str | None, str, str | None, str | None, str | None, bool, ParsedPage | None, FetchResult | None] | None = None
 
-        search_passes: list[tuple[list[int], bool]] = [
-            (order, False),
-            (order, True),
-        ]
-        if seg_start > 1 or seg_end < n_unique:
+        # Strict brand cap across the ENTIRE catalog BEFORE relaxing for mono-brand stores (#7)
+        has_other_segment = seg_start > 1 or seg_end < n_unique
+        search_passes: list[tuple[list[int], bool, bool]] = [(order, False, False)]
+        if has_other_segment:
             full_order = list(range(seg_end + 1, n_unique + 1)) + list(range(1, seg_start))
-            search_passes.append((full_order, True))
+            search_passes.append((full_order, False, False))
+            search_passes.append((order, True, True))
+            search_passes.append((full_order, True, False))
+        else:
+            search_passes.append((order, True, True))
 
-        for pass_order, relax_brand_cap in search_passes:
-            if relax_brand_cap and pass_order is order:
+        for pass_order, relax_brand_cap, log_relax in search_passes:
+            if log_relax:
                 _emit(
-                    f"Slot #{slot.sample_index} ({slot.segment}): relaxing max {settings.max_per_brand}/brand cap after segment scan"
+                    f"Slot #{slot.sample_index} ({slot.segment}): relaxing max {settings.max_per_brand}/brand cap after scanning full catalog"
                 )
             for cand_rank in pass_order:
                 cand = by_rank.get(cand_rank)
@@ -959,10 +1090,18 @@ def select_eligible_25(
                     )
                     continue
 
+                resolved_pre_brand = resolve_product_brand(
+                    cand.brand_raw,
+                    product_name=cand.title,
+                    url=cand.url,
+                    known_brands=known_brands,
+                )
+                brand_was_inferred = not (cand.brand_raw and cand.brand_raw.strip()) and bool(resolved_pre_brand)
                 b_canon = canonicalize_brand(
-                    cand.brand_raw, known_brands, settings.brand_subline_suffixes
+                    resolved_pre_brand, known_brands, settings.brand_subline_suffixes
                 )
                 if not relax_brand_cap and b_canon and brand_counts[b_canon] >= settings.max_per_brand:
+                    label_prefix = "Inferred brand" if brand_was_inferred else "Brand"
                     skips.append(
                         SamplingSkipRecord(
                             target_sample_index=slot.sample_index,
@@ -971,7 +1110,7 @@ def select_eligible_25(
                             product_id=cand.product_id,
                             url=cand.url,
                             rule="5a_brand_cap",
-                            reason=f"Brand '{b_canon}' already has {brand_counts[b_canon]}/{settings.max_per_brand} picks",
+                            reason=f"{label_prefix} '{b_canon}' already has {brand_counts[b_canon]}/{settings.max_per_brand} picks",
                         )
                     )
                     continue
@@ -1000,8 +1139,10 @@ def select_eligible_25(
                             )
                             continue
 
-                s_key = normalize_style_key(cand.title, cand.url, b_canon, dynamic_colours)
-                if s_key in picked_style_keys:
+                listing_s_key = normalize_style_key(cand.title, cand.url, b_canon, dynamic_colours)
+                listing_m_code = _extract_model_code(cand.title, b_canon, url=cand.url)
+                dup_reason = _is_duplicate_variant(b_canon, listing_s_key, listing_m_code)
+                if dup_reason:
                     skips.append(
                         SamplingSkipRecord(
                             target_sample_index=slot.sample_index,
@@ -1010,10 +1151,12 @@ def select_eligible_25(
                             product_id=cand.product_id,
                             url=cand.url,
                             rule="5b_duplicate_style",
-                            reason=f"Repeated style key '{s_key}' in another colour",
+                            reason=dup_reason,
                         )
                     )
                     continue
+                s_key = listing_s_key
+                m_code = listing_m_code
 
                 if non_core_by_rank and cand.rank in non_core_by_rank:
                     nc_type, nc_reason = non_core_by_rank[cand.rank]
@@ -1103,7 +1246,15 @@ def select_eligible_25(
                         continue
 
                     if parsed_page is not None:
-                        pdp_brand = extract_pdp_brand(parsed_page)
+                        h1_el = parsed_page.soup.find("h1")
+                        pdp_title_raw = (h1_el.get_text(" ", strip=True) if h1_el else None) or cand.title
+                        pdp_title = strip_site_suffix(pdp_title_raw, url=cand.url) or cand.title
+                        pdp_brand = extract_pdp_brand(
+                            parsed_page,
+                            product_name=pdp_title,
+                            url=cand.url,
+                            known_brands=known_brands,
+                        )
                         if pdp_brand:
                             raw_brand_final = pdp_brand
                             pdp_b_norm = _strip_subline_suffixes(
@@ -1128,10 +1279,10 @@ def select_eligible_25(
                             )
                             continue
 
-                        h1_el = parsed_page.soup.find("h1")
-                        pdp_title = (h1_el.get_text(" ", strip=True) if h1_el else None) or cand.title
                         s_key = normalize_style_key(pdp_title, cand.url, b_canon, dynamic_colours)
-                        if s_key in picked_style_keys:
+                        m_code = _extract_model_code(pdp_title, b_canon, url=cand.url) or listing_m_code
+                        pdp_dup_reason = _is_duplicate_variant(b_canon, s_key, m_code)
+                        if pdp_dup_reason:
                             skips.append(
                                 SamplingSkipRecord(
                                     target_sample_index=slot.sample_index,
@@ -1140,7 +1291,7 @@ def select_eligible_25(
                                     product_id=cand.product_id,
                                     url=cand.url,
                                     rule="5b_duplicate_style",
-                                    reason=f"PDP title style '{s_key}' duplicates an already-picked product",
+                                    reason=f"PDP {pdp_dup_reason}",
                                 )
                             )
                             continue
@@ -1163,7 +1314,7 @@ def select_eligible_25(
                             )
                             continue
 
-                chosen = (cand, b_canon, s_key, pdp_type, relax_brand_cap, parsed_page, fetch_res)
+                chosen = (cand, b_canon, s_key, listing_s_key, m_code, pdp_type, relax_brand_cap, parsed_page, fetch_res)
                 break
             if chosen is not None or aborted_5e:
                 break
@@ -1172,11 +1323,19 @@ def select_eligible_25(
             _emit(f"Warning: no eligible product left in {slot.segment} for target rank #{slot.rank}")
             continue
 
-        cand, b_canon, s_key, pdp_type, relaxed_flag, parsed_page, fetch_res = chosen
+        cand, b_canon, s_key, listing_s_key, m_code, pdp_type, relaxed_flag, parsed_page, fetch_res = chosen
         picked_ids.add(cand.product_id.lower())
         picked_style_keys.add(s_key)
+        if listing_s_key:
+            picked_style_keys.add(listing_s_key)
+        if m_code:
+            picked_model_codes.add(((b_canon or "").lower(), m_code))
         if b_canon:
             brand_counts[b_canon] += 1
+            b_low = b_canon.lower()
+            picked_brand_token_sets.setdefault(b_low, []).append(set(s_key.split()))
+            if listing_s_key and listing_s_key != s_key:
+                picked_brand_token_sets[b_low].append(set(listing_s_key.split()))
         if parsed_page is not None:
             picked_swatch_ids.update(
                 extract_swatch_product_ids(

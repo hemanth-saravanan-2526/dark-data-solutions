@@ -151,6 +151,9 @@ class OrganicListingItem:
     sponsored: bool = False
 
 
+_ROUND_CAP_NUMBERS = frozenset({100, 200, 240, 250, 300, 400, 500, 600, 800, 1000})
+
+
 @dataclass
 class CrawlOutput:
     """Combined output of listing crawl + sampling."""
@@ -165,6 +168,9 @@ class CrawlOutput:
     duplicates_removed: int = 0
     full_catalog_items: list[CatalogListItem] = field(default_factory=list)
     sponsored_items: list[CatalogListItem] = field(default_factory=list)
+    expected_catalog_count: int | None = None
+    crawl_coverage_pct: float | None = None
+    crawl_warnings: list[str] = field(default_factory=list)
 
 
 def _is_sponsored_container(tag: Tag, ad_indicators: list[str]) -> bool:
@@ -1490,16 +1496,21 @@ def crawl_and_sample_listing(
     current_soup = p1_soup
     pages_fetched = 1
     consecutive_failures = 0
+    consecutive_empty = 0
     consecutive_low_yield = 0
+    last_page_item_count = len(p1_items)
+    skipped_wave_pages: list[tuple[int, str]] = []
     crawl_start_ts = time.monotonic()
     max_crawl_seconds = max(30, int(getattr(settings, "max_crawl_seconds", 300)))
 
-    max_pages_limit = min(settings.max_pages, total_pages) if total_pages else settings.max_pages
+    hard_max_pages = min(settings.max_pages, total_pages) if total_pages else settings.max_pages
     if tier2_fallback_active:
-        max_pages_limit = min(max_pages_limit, max(1, int(tier2_max_listing_pages)))
+        hard_max_pages = min(hard_max_pages, max(1, int(tier2_max_listing_pages)))
+    max_pages_limit = hard_max_pages
     if total_detected is not None and total_detected > len(p1_items) and len(p1_items) >= 4:
         expected_pages = math.ceil(total_detected / len(p1_items))
-        max_pages_limit = min(max_pages_limit, max(expected_pages + 2, 3))
+        generous_bound = max(expected_pages + 10, math.ceil(expected_pages * 1.6), 5)
+        max_pages_limit = min(hard_max_pages, generous_bound)
     max_expected_items = (
         math.ceil(total_detected * 1.15)
         if (total_detected is not None and total_detected >= 10 and total_detected > len(p1_items))
@@ -1674,13 +1685,18 @@ def crawl_and_sample_listing(
         page_num: int,
         next_url: str,
         resp: Any,
+        *,
+        track_skip: bool = False,
     ) -> str:
         """Process one fetched page response in strict ascending page order. Returns 'ok'|'skip'|'stop'."""
-        nonlocal consecutive_failures, consecutive_low_yield, pages_fetched, current_url, current_soup
+        nonlocal consecutive_failures, consecutive_empty, consecutive_low_yield, last_page_item_count
+        nonlocal pages_fetched, current_url, current_soup
         if resp is None or not resp.ok:
             if resp is not None and resp.status_code in {404, 410}:
                 return "stop"
             consecutive_failures += 1
+            if track_skip:
+                skipped_wave_pages.append((page_num, next_url))
             if consecutive_failures >= max(1, settings.max_consecutive_page_failures) or not active_page_spec:
                 _emit(
                     f"Stopping full-list crawl after {consecutive_failures} consecutive failed page(s) at page {page_num}."
@@ -1714,7 +1730,13 @@ def crawl_and_sample_listing(
             sponsored_out=sponsored_raw,
         )
         if not page_items:
-            return "stop"
+            consecutive_empty += 1
+            if consecutive_empty >= 2 or (total_detected is not None and len(seen_pids) >= total_detected):
+                return "stop"
+            _emit(f"Listing page {page_num} returned 0 items; checking next page once before stopping.")
+            return "skip"
+        consecutive_empty = 0
+        last_page_item_count = len(page_items)
         if p1_url_set and (len({it.url for it in page_items} & p1_url_set) / len(page_items)) >= 0.80:
             return "stop"
         already_seen_count = sum(
@@ -1825,13 +1847,62 @@ def crawl_and_sample_listing(
                         )
                         stop_crawl = True
                         break
-                    outcome = _consume_fetched_page(p_idx, p_url, resp_obj)
+                    outcome = _consume_fetched_page(p_idx, p_url, resp_obj, track_skip=True)
                     if outcome == "stop":
                         stop_crawl = True
                         break
                 if stop_crawl:
                     break
+                # Dynamically extend page limit if observed avg items/page is smaller than Page 1
+                if (
+                    total_detected is not None
+                    and len(seen_pids) < int(total_detected * 0.95)
+                    and pages_fetched >= 2
+                    and max_pages_limit < hard_max_pages
+                ):
+                    obs_avg = len(raw_items) / max(pages_fetched, 1)
+                    if obs_avg > 0 and obs_avg < len(p1_items):
+                        dyn_needed = pages_fetched + math.ceil((total_detected - len(seen_pids)) / obs_avg) + 3
+                        max_pages_limit = min(hard_max_pages, max(max_pages_limit, dyn_needed))
                 page_num = wave_tasks[-1][0] + 1
+
+            # One sequential recovery pass for transiently skipped wave pages when below 90% coverage
+            if (
+                skipped_wave_pages
+                and total_detected is not None
+                and len(seen_pids) < int(total_detected * 0.90)
+                and (time.monotonic() - crawl_start_ts) < max_crawl_seconds
+            ):
+                _emit(
+                    f"Running recovery retry pass for {min(len(skipped_wave_pages), 8)} skipped listing page(s)..."
+                )
+                for p_idx, p_url in skipped_wave_pages[:8]:
+                    if (time.monotonic() - crawl_start_ts) >= max_crawl_seconds:
+                        break
+                    if max_expected_items is not None and len(seen_pids) >= max_expected_items:
+                        break
+                    rec_resp = _fetch_page_with_retry(p_url, p_idx)
+                    if rec_resp is not None and rec_resp.ok:
+                        rec_items, _ = _extract_page_items(
+                            rec_resp.text,
+                            rec_resp.final_url or p_url,
+                            p_idx,
+                            classifier,
+                            settings,
+                            rejected,
+                            inferred_patterns=inferred_patterns,
+                            sponsored_out=sponsored_raw,
+                        )
+                        added_rec = 0
+                        for it in rec_items:
+                            pid_low = (it.product_id or extract_product_id(it.url)).lower()
+                            if pid_low not in seen_pids:
+                                seen_pids.add(pid_low)
+                                raw_items.append(it)
+                                added_rec += 1
+                        if added_rec > 0:
+                            pages_fetched += 1
+                            _emit(f"Recovered {added_rec} new product(s) from listing page {p_idx}.")
         else:
             for page_num in range(start_page_num, max_pages_limit + 1):
                 if (time.monotonic() - crawl_start_ts) >= max_crawl_seconds:
@@ -1870,6 +1941,36 @@ def crawl_and_sample_listing(
 
     full_catalog, sponsored_catalog, dupes = _dedup_and_number_catalog(raw_items, sponsored_raw)
     n_total = len(full_catalog)
+
+    # Backend-only crawl shortfall (#1) & round-number cap (#2) warnings (never exposed to customer dashboard)
+    expected_catalog_count = total_detected
+    crawl_coverage_pct = (
+        round((n_total / total_detected) * 100.0, 1)
+        if (total_detected is not None and total_detected > 0)
+        else None
+    )
+    crawl_warnings: list[str] = []
+    warn_ratio = float(getattr(settings, "min_crawl_coverage_warn_ratio", 0.85))
+    if total_detected is not None and total_detected >= 20 and (n_total / total_detected) < warn_ratio:
+        shortfall_msg = (
+            f"Crawl coverage shortfall: captured {n_total} of {total_detected} catalog products "
+            f"({crawl_coverage_pct}%)."
+        )
+        crawl_warnings.append(shortfall_msg)
+        _emit(f"[WARN] {shortfall_msg}")
+        if bool(getattr(settings, "fail_on_incomplete_crawl", False)):
+            raise RuntimeError(shortfall_msg)
+
+    is_round_cap = (n_total in _ROUND_CAP_NUMBERS) or (n_total >= 100 and n_total % 100 == 0)
+    if is_round_cap and (
+        (total_detected is not None and total_detected > n_total)
+        or pages_fetched >= max_pages_limit
+        or (last_page_item_count >= max(10, int(len(p1_items) * 0.8)) and len(p1_items) > 0)
+    ):
+        cap_msg = f"Possible round-number catalog cap: captured exactly {n_total} products."
+        crawl_warnings.append(cap_msg)
+        _emit(f"[WARN] {cap_msg}")
+
     slots = compute_target_ranks(
         n_total,
         sample_size=settings.sample_size,
@@ -1907,4 +2008,7 @@ def crawl_and_sample_listing(
         duplicates_removed=dupes,
         full_catalog_items=full_catalog,
         sponsored_items=sponsored_catalog,
+        expected_catalog_count=expected_catalog_count,
+        crawl_coverage_pct=crawl_coverage_pct,
+        crawl_warnings=crawl_warnings,
     )

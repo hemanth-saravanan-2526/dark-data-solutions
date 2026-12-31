@@ -13,6 +13,7 @@ from darkdata_scraper.config import (
     RunContext,
     site_rules_path_for_url,
 )
+from darkdata_scraper.extraction.brand_utils import resolve_product_brand, strip_site_suffix
 from darkdata_scraper.extraction.exporters import export_extraction_outputs
 from darkdata_scraper.extraction.pre_extractors import parse_html_page
 from darkdata_scraper.extraction.rule_engine import (
@@ -57,24 +58,47 @@ def _clean_brand_candidate(raw: Any) -> str | None:
     return s
 
 
-def _extract_brand_scalar(raw_brand: Any, page: Any) -> str | None:
-    cleaned = _clean_brand_candidate(raw_brand)
-    if cleaned:
-        return cleaned
-    for spec_k, spec_v in (getattr(page, "specifications", None) or {}).items():
-        if str(spec_k).strip().lower() in _BRAND_SPEC_KEYS:
-            cand = _clean_brand_candidate(spec_v)
-            if cand:
-                return cand
-    for pair in getattr(page, "kv_pairs", None) or []:
-        if "=" not in str(pair):
+def _extract_brand_scalar(
+    raw_brand: Any,
+    page: Any,
+    *,
+    product_name: str | None = None,
+    url: str = "",
+    known_brands: list[str] | None = None,
+) -> str | None:
+    return resolve_product_brand(
+        raw_brand,
+        product_name=product_name,
+        page=page,
+        url=url,
+        known_brands=known_brands,
+        seller_names=getattr(page, "seller_names", None),
+    )
+
+
+def _load_known_brands_from_filters(run_ctx: RunContext) -> list[str]:
+    if not run_ctx.listing_filters_path.exists():
+        return []
+    try:
+        raw_filters = json.loads(run_ctx.listing_filters_path.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    if not isinstance(raw_filters, list):
+        return []
+    brand_tokens = ("brand", "marke", "marca", "marque", "merk")
+    out: list[str] = []
+    seen: set[str] = set()
+    for facet in raw_filters:
+        if not isinstance(facet, dict):
             continue
-        k_part, v_part = str(pair).split("=", 1)
-        if k_part.strip().lower() in _BRAND_SPEC_KEYS:
-            cand = _clean_brand_candidate(v_part)
-            if cand:
-                return cand
-    return None
+        f_name = str(facet.get("name") or "").lower()
+        if any(tok in f_name for tok in brand_tokens):
+            for opt in facet.get("options") or []:
+                s = str(opt).strip()
+                if len(s) >= 2 and s.lower() not in seen:
+                    seen.add(s.lower())
+                    out.append(s)
+    return out
 
 
 def _resolve_primary_image_url(
@@ -208,15 +232,34 @@ def build_product_record(
     extracted_fields: dict[str, Any],
     missing_req: list[str],
     meta: dict[str, Any],
+    *,
+    known_brands: list[str] | None = None,
 ) -> ProductRecord:
     """Safely build a schema-validated ProductRecord with generic type coercion."""
     dark_data = dict(page.dark_data or {})
+    page_sellers = list(getattr(page, "seller_names", None) or [])
+    if page_sellers and "seller_names" not in dark_data:
+        dark_data["seller_names"] = page_sellers
     kv_pairs = list(page.kv_pairs or [])
     specs = _coerce_specifications(
         extracted_fields.get("specifications"),
         page,
         dark_data,
         kv_pairs,
+    )
+
+    final_url = manifest_rec.get("final_url") or url
+    clean_name = strip_site_suffix(
+        _coerce_str_scalar(extracted_fields.get("product_name")),
+        url=final_url,
+    )
+    clean_title = strip_site_suffix(page.title, url=final_url)
+    resolved_brand = _extract_brand_scalar(
+        extracted_fields.get("brand"),
+        page,
+        product_name=clean_name or clean_title,
+        url=final_url,
+        known_brands=known_brands,
     )
 
     gallery_imgs = _coerce_str_list(
@@ -230,9 +273,9 @@ def build_product_record(
         final_url=manifest_rec.get("final_url"),
         url_slug=_coerce_str_scalar(extracted_fields.get("url_slug")) or page.url_slug,
         html_path=manifest_rec["html_path"],
-        title=page.title,
-        product_name=_coerce_str_scalar(extracted_fields.get("product_name")),
-        brand=_extract_brand_scalar(extracted_fields.get("brand"), page),
+        title=clean_title,
+        product_name=clean_name,
+        brand=resolved_brand,
         sku=_coerce_str_scalar(extracted_fields.get("sku")),
         retailer_product_type=_coerce_str_scalar(extracted_fields.get("retailer_product_type")),
         price=_coerce_float(extracted_fields.get("price")),
@@ -285,6 +328,7 @@ def _run_extraction_pass(
 ) -> tuple[ExtractionQAReport, int]:
     rules = load_rules(rules_path, site_override_path=site_override_path)
     field_names = list((rules.get("fields") or {}).keys())
+    known_brands = _load_known_brands_from_filters(run_ctx)
 
     records: list[ProductRecord] = []
     for url, manifest_rec in latest_success.items():
@@ -306,6 +350,7 @@ def _run_extraction_pass(
                 extracted_fields,
                 missing_req,
                 meta,
+                known_brands=known_brands,
             )
         )
 

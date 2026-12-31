@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
 from darkdata_scraper.config import LLMConfig
-from darkdata_scraper.models import CatalogListItem, CategoryPollutionSummary
+from darkdata_scraper.models import CatalogListItem, CategoryPollutionSummary, CategoryScope
 from darkdata_scraper.phase2.llm_client import Phase2LLMClient, call_phase2_json
 
 logger = logging.getLogger(__name__)
@@ -26,6 +26,7 @@ Return ONLY a valid JSON object:
 
 Rules:
 - Be strict about distinguishing the main product from accessories, spare parts, consumables, and attachments (e.g. replacement belts, pull cords, recoil starters, engine oil, lawn rollers, lawn sweepers, screen protectors, watch bands, charging cables, polish, socks, care sprays).
+- If `agreed_category_scope` is provided, strictly honor its `scope_note`, `include_types`, and `exclude_types` (e.g. if e-MTBs or kids' bikes are excluded, list them in `non_core_hints` and exclude them from `core_types`).
 - Stay strictly grounded in the supplied URL, headings, breadcrumbs, and product titles."""
 
 _BATCH_SYSTEM_PROMPT = """You are auditing an e-commerce category listing for category pollution (non-core items).
@@ -40,6 +41,7 @@ Return ONLY a valid JSON object listing ONLY the items that are CLEARLY NOT a co
 
 Rules:
 - Return ONLY non-core items (accessories, spare parts, replacement components, consumables, attachments, care products, or unrelated categories). Omit every genuine core product.
+- If `agreed_category_scope` is provided, treat every item matching its `exclude_types` or excluded by `scope_note` as non-core, and keep items matching `include_types`.
 - Be conservative: if a title is ambiguous, truncated, or could plausibly be a core product (even a different model/variant/brand), DO NOT flag it.
 - Keep `type` normalized and plural where natural (e.g. 'Screen protectors', 'Engine oil', 'Drive belts', 'Lawn rollers', 'Replacement parts', 'Watch straps').
 - If every item in the batch is a core product, return {"non_core": []}."""
@@ -91,6 +93,7 @@ def analyze_catalog_category_relevance(
     threshold_pct: float = 10.0,
     on_event: Callable[[str], None] | None = None,
     llm_client: Phase2LLMClient | None = None,
+    category_scope: CategoryScope | None = None,
 ) -> tuple[dict[int, tuple[str, str]], list[str], CategoryPollutionSummary] | None:
     """
     Dynamically identify core product types and flag non-core items across the full catalog.
@@ -110,17 +113,28 @@ def analyze_catalog_category_relevance(
         if on_event is not None:
             on_event(msg)
 
+    scope_payload: dict[str, Any] | None = None
+    if category_scope is not None and not category_scope.is_empty():
+        scope_payload = {
+            "scope_note": (category_scope.scope_note or "").strip(),
+            "include_types": [t.strip() for t in category_scope.include_types if t and t.strip()],
+            "exclude_types": [t.strip() for t in category_scope.exclude_types if t and t.strip()],
+        }
+
     try:
+        profile_req: dict[str, Any] = {
+            "input_url": input_url,
+            "page1_h1": page1_h1 or "",
+            "page1_title": page1_title or "",
+            "page1_breadcrumbs": (page1_breadcrumbs or [])[:8],
+            "sample_titles": _select_sample_titles(catalog_items, limit=25),
+        }
+        if scope_payload is not None:
+            profile_req["agreed_category_scope"] = scope_payload
         profile_resp = call_phase2_json(
             client,
             _PROFILE_SYSTEM_PROMPT,
-            {
-                "input_url": input_url,
-                "page1_h1": page1_h1 or "",
-                "page1_title": page1_title or "",
-                "page1_breadcrumbs": (page1_breadcrumbs or [])[:8],
-                "sample_titles": _select_sample_titles(catalog_items, limit=25),
-            },
+            profile_req,
             step_key="smart_sampling",
             operation="category_core_profile",
         )
@@ -150,15 +164,18 @@ def analyze_catalog_category_relevance(
 
         def _classify_batch(idx_batch: tuple[int, list[dict[str, Any]]]) -> list[dict[str, Any]]:
             b_idx, items_payload = idx_batch
+            batch_req: dict[str, Any] = {
+                "category_label": category_label,
+                "core_types": core_types,
+                "non_core_hints": non_core_hints,
+                "items": items_payload,
+            }
+            if scope_payload is not None:
+                batch_req["agreed_category_scope"] = scope_payload
             resp = call_phase2_json(
                 client,
                 _BATCH_SYSTEM_PROMPT,
-                {
-                    "category_label": category_label,
-                    "core_types": core_types,
-                    "non_core_hints": non_core_hints,
-                    "items": items_payload,
-                },
+                batch_req,
                 step_key="smart_sampling",
                 operation=f"catalog_relevance_batch_{b_idx}",
             )

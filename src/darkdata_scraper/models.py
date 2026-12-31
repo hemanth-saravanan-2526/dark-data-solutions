@@ -69,6 +69,36 @@ class CatalogListItem(BaseModel):
     sponsored: bool = False
 
 
+class CategoryScope(BaseModel):
+    """Agreed category inclusion/exclusion scope stored per run as a backend setting."""
+
+    scope_note: str = ""
+    include_types: list[str] = Field(default_factory=list)
+    exclude_types: list[str] = Field(default_factory=list)
+
+    def is_empty(self) -> bool:
+        return not (
+            (self.scope_note or "").strip()
+            or any(t.strip() for t in self.include_types)
+            or any(t.strip() for t in self.exclude_types)
+        )
+
+    def format_summary(self) -> str:
+        parts: list[str] = []
+        note = (self.scope_note or "").strip()
+        if note:
+            parts.append(note)
+        inc = [t.strip() for t in self.include_types if t and t.strip()]
+        exc = [t.strip() for t in self.exclude_types if t and t.strip()]
+        if inc and not note:
+            parts.append(f"include: {', '.join(inc)}")
+        elif inc:
+            parts.append(f"(include: {', '.join(inc)})")
+        if exc:
+            parts.append(f"(exclude: {', '.join(exc)})")
+        return " ".join(parts).strip()
+
+
 class CategoryFullListSnapshot(BaseModel):
     """Full sorted category list snapshot saved once with capture timestamp (Rules 2-3)."""
 
@@ -78,6 +108,10 @@ class CategoryFullListSnapshot(BaseModel):
     sort_source: SortSourceType
     detected_sort_label: str | None = None
     core_product_types: list[str] = Field(default_factory=list)
+    category_scope: CategoryScope | None = None
+    expected_catalog_count: int | None = None
+    crawl_coverage_pct: float | None = None
+    crawl_warnings: list[str] = Field(default_factory=list)
     pages_fetched: int
     raw_items_count: int
     duplicates_removed: int
@@ -136,6 +170,10 @@ class SamplingAuditReport(BaseModel):
     resolved_sorted_url: str
     sort_source: SortSourceType
     core_product_types: list[str] = Field(default_factory=list)
+    category_scope: CategoryScope | None = None
+    expected_catalog_count: int | None = None
+    crawl_coverage_pct: float | None = None
+    crawl_warnings: list[str] = Field(default_factory=list)
     max_per_brand: int = 3
     raw_items_crawled: int = 0
     duplicates_removed_by_product_id: int = 0
@@ -172,6 +210,10 @@ class DiscoveryResult(BaseModel):
     sampled_products: list[SampledProductMeta] = Field(default_factory=list)
     listing_filters: list[ListingFilterFacet] = Field(default_factory=list)
     category_pollution: CategoryPollutionSummary | None = None
+    category_scope: CategoryScope | None = None
+    expected_catalog_count: int | None = None
+    crawl_coverage_pct: float | None = None
+    crawl_warnings: list[str] = Field(default_factory=list)
 
 
 class OrchestratorHealth(BaseModel):

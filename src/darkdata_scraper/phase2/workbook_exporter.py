@@ -154,8 +154,8 @@ def _export_before_search_audit(dataset: DashboardDataset, out_path: Path) -> No
     ws_sum = wb.create_sheet("Summary", 1)
     ws_sum["A1"] = "Search Discovery Query Summary"
     ws_sum["A1"].font = _TITLE_FONT
-    ws_sum.append(["Query ID", "Attribute", "Kind", "Query", "Est. Results", "Match (M)", "Not Confirmed (N)", "Wrong (W)", "Not Matching %", "Main Reason"])
-    _style_header_row(ws_sum, 2, 10)
+    ws_sum.append(["Query ID", "Attribute", "Kind", "Query", "Est. Results", "Match (M)", "Not Confirmed (N)", "Wrong (W)", "Not Matching %", "Main Reason", "Capture Status", "Warning"])
+    _style_header_row(ws_sum, 2, 12)
     for i, q in enumerate(dataset.queries, start=3):
         id_rng = f"'Results log'!$A$2:$A${last_log_row}"
         v_rng = f"'Results log'!$G$2:$G${last_log_row}"
@@ -171,6 +171,8 @@ def _export_before_search_audit(dataset: DashboardDataset, out_path: Path) -> No
                 f'=COUNTIFS({id_rng},A{i},{v_rng},"W")',
                 f"=IF(SUM(F{i}:H{i})=0,0,(G{i}+H{i})/SUM(F{i}:H{i}))",
                 q.reason,
+                getattr(q, "capture_status", "ok"),
+                getattr(q, "capture_warning", None) or "",
             ]
         )
         ws_sum.cell(row=i, column=9).number_format = "0%"
@@ -192,7 +194,6 @@ def _export_after_enriched(dataset: DashboardDataset, out_path: Path) -> None:
     ws_readme.title = "Read me"
     ws_readme["A1"] = f"3 of 4 — AFTER: {dataset.meta.retailer_name} {dataset.meta.category_name} Enriched Catalogue"
     ws_readme["A1"].font = _TITLE_FONT
-    ws_readme.append(["Model Used", dataset.meta.model_used])
     ws_readme.append(["Policy", "Every value is evidence-grounded from PDP specs/copy; silent fields go to Brand approval (never guessed)."])
 
     attrs = dataset.schema_info.all_attrs

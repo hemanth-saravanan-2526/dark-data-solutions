@@ -162,6 +162,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <span className="rounded-[3px] border border-[#d36500]/30 bg-[#fff7f2] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#d36500]">
                     {formatSearchModeLabel(meta.search_mode)}
                   </span>
+                  {meta.category_scope && (
+                    <span className="rounded-[3px] border border-[#e5e5e5] bg-[#f8f8f8] px-2 py-0.5 text-[10px] font-semibold text-[#4a5b6d]">
+                      Scope: {meta.category_scope}
+                    </span>
+                  )}
                 </div>
 
                 {isNonEnglish && (
@@ -215,6 +220,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </span>
                 <span>·</span>
                 <span>Captured {meta.captured_date}</span>
+                <span>·</span>
+                <span className="font-mono text-[12px] text-[#4a5b6d]">{meta.run_id}</span>
                 {meta.input_url && (
                   <>
                     <span>·</span>

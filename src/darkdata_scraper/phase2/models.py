@@ -134,6 +134,9 @@ class SearchQueryResult(BaseModel):
     after_found: list[int] = Field(default_factory=list)
     reason: str = ""
     simulated: bool = True
+    capture_status: Literal["ok", "failed_capture", "high_unconfirmed"] = "ok"
+    capture_warning: str | None = None
+    unconfirmed_pct: int = 0
 
 
 class BrandApprovalItem(BaseModel):
@@ -178,7 +181,9 @@ class DashboardMeta(BaseModel):
     detected_language_name: str | None = None
     has_english_translation: bool = False
     search_mode: Literal["simulated", "live", "hybrid"] = "simulated"
-    model_used: str
+    category_scope: str | None = None
+    export_filename: str | None = None
+    model_used: str | None = Field(default=None, exclude=True)
     generated_at: str
 
 

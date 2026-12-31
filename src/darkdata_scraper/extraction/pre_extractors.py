@@ -91,6 +91,7 @@ class ParsedPage:
     gallery_images: list[str] = field(default_factory=list)
     rating: float | None = None
     review_count: int | None = None
+    seller_names: list[str] = field(default_factory=list)
     dark_data: dict[str, Any] = field(default_factory=dict)
 
     def evidence_zones(self) -> list[tuple[str, str]]:
@@ -1002,7 +1003,7 @@ def parse_html_page(url: str, html_content: str) -> ParsedPage:
 
     measurements, fit_notes = _extract_measurements_and_fit(soup, kv_pairs, dark_data)
 
-    return ParsedPage(
+    page = ParsedPage(
         url=url,
         soup=soup,
         lxml_tree=lxml_tree,
@@ -1026,3 +1027,10 @@ def parse_html_page(url: str, html_content: str) -> ParsedPage:
         review_count=review_count,
         dark_data=dark_data,
     )
+    try:
+        from darkdata_scraper.extraction.brand_utils import extract_seller_names
+
+        page.seller_names = extract_seller_names(page)
+    except Exception:
+        page.seller_names = []
+    return page

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
@@ -62,11 +63,12 @@ def site_rules_path_for_url(url: str, site_rules_dir: Path | None = None) -> Pat
 
 
 def sanitize_run_id(raw_run_id: str | None = None) -> str:
-    """Ensure run_id matches the Orchestrator API contract: [A-Za-z0-9._-]+."""
+    """Ensure run_id matches the Orchestrator API contract: [A-Za-z0-9._-]+ (UTC timestamp)."""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     if not raw_run_id:
-        return f"darkdata-{time.strftime('%Y%m%d-%H%M%S')}"
+        return f"darkdata-{stamp}"
     cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", raw_run_id.strip()).strip("-")
-    return cleaned or f"darkdata-{time.strftime('%Y%m%d-%H%M%S')}"
+    return cleaned or f"darkdata-{stamp}"
 
 
 class DiscoverySettings(BaseModel):
@@ -89,6 +91,10 @@ class DiscoverySettings(BaseModel):
     infinite_scroll_max_items: int = 2500
     infinite_scroll_wait_ms: int = 1500
     core_product_types: list[str] = Field(default_factory=list)
+    category_scope_note: str = ""
+    exclude_product_types: list[str] = Field(default_factory=list)
+    min_crawl_coverage_warn_ratio: float = 0.85
+    fail_on_incomplete_crawl: bool = False
     max_per_brand: int = 3
     brand_subline_suffixes: list[str] = Field(
         default_factory=lambda: [
@@ -237,6 +243,8 @@ class AppPipelineConfig(BaseModel):
     competitor_max_candidates: int = 15
     competitors_config_path: str = "competitors.yaml"
     core_product_types: list[str] = Field(default_factory=list)
+    category_scope_note: str = ""
+    exclude_product_types: list[str] = Field(default_factory=list)
 
 
 def load_app_config(config_path: Path | None = None) -> AppPipelineConfig:
@@ -763,6 +771,14 @@ class RunContext:
     @property
     def fallback_summary_path(self) -> Path:
         return self.run_dir / "fallback_summary.json"
+
+    @property
+    def internal_schema_notes_path(self) -> Path:
+        return self.run_dir / "internal_schema_notes.json"
+
+    @property
+    def pre_export_qa_path(self) -> Path:
+        return self.run_dir / "pre_export_qa.json"
 
     def find_retailer_logo(self) -> Path | None:
         """Return the cached retailer logo file inside the run workspace if present."""

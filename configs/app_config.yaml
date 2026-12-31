@@ -17,3 +17,5 @@ pipeline:
   competitor_max_candidates: 15
   competitors_config_path: competitors.yaml
   core_product_types: []
+  category_scope_note: ""
+  exclude_product_types: []

@@ -19,6 +19,7 @@ from darkdata_scraper.discovery.sort_resolver import resolve_sorted_url
 from darkdata_scraper.models import (
     CategoryFullListSnapshot,
     CategoryPollutionSummary,
+    CategoryScope,
     DiscoveryResult,
     ListingFilterFacet,
     SortResolution,
@@ -41,6 +42,7 @@ def discover_pdp_links(
     llm_config: LLMConfig | None = None,
     cost_tracker: Any = None,
     enable_auto_category_relevance: bool = True,
+    category_scope: CategoryScope | None = None,
 ) -> DiscoveryResult:
     """
     Execute Stage 1 end-to-end:
@@ -56,11 +58,31 @@ def discover_pdp_links(
     if core_product_types is not None:
         settings.core_product_types = [t.strip() for t in core_product_types if t and t.strip()]
 
+    effective_scope: CategoryScope | None = None
+    if category_scope is not None and not category_scope.is_empty():
+        effective_scope = category_scope
+        if effective_scope.include_types and not settings.core_product_types:
+            settings.core_product_types = [t.strip() for t in effective_scope.include_types if t and t.strip()]
+    else:
+        cfg_note = (getattr(settings, "category_scope_note", "") or "").strip()
+        cfg_exc = [t.strip() for t in (getattr(settings, "exclude_product_types", None) or []) if t and t.strip()]
+        if cfg_note or cfg_exc or settings.core_product_types:
+            candidate_scope = CategoryScope(
+                scope_note=cfg_note,
+                include_types=list(settings.core_product_types),
+                exclude_types=cfg_exc,
+            )
+            if not candidate_scope.is_empty():
+                effective_scope = candidate_scope
+
     filters: list[ListingFilterFacet] = []
     rejected_count = 0
     page1_h1: str | None = None
     page1_title: str | None = None
     page1_breadcrumbs: list[str] = []
+    expected_catalog_count: int | None = None
+    crawl_coverage_pct: float | None = None
+    crawl_warnings: list[str] = []
 
     if from_full_list is not None:
         snapshot = CategoryFullListSnapshot.model_validate_json(
@@ -78,6 +100,11 @@ def discover_pdp_links(
         duplicates_removed = snapshot.duplicates_removed
         pages_fetched = snapshot.pages_fetched
         traversal_mode = "full_list"
+        if effective_scope is None and snapshot.category_scope is not None and not snapshot.category_scope.is_empty():
+            effective_scope = snapshot.category_scope
+        expected_catalog_count = snapshot.expected_catalog_count
+        crawl_coverage_pct = snapshot.crawl_coverage_pct
+        crawl_warnings = list(snapshot.crawl_warnings or [])
         filters_sibling = from_full_list.parent / "listing_filters.json"
         if filters_sibling.exists():
             filters = [
@@ -173,6 +200,9 @@ def discover_pdp_links(
         pages_fetched = crawl.pages_fetched + pages_extra
         traversal_mode = crawl.traversal_mode
         rejected_count = len(crawl.rejected_urls)
+        expected_catalog_count = crawl.expected_catalog_count
+        crawl_coverage_pct = crawl.crawl_coverage_pct
+        crawl_warnings = list(crawl.crawl_warnings or [])
 
         # Write rejected_urls.jsonl
         with run_ctx.rejected_urls_path.open("w", encoding="utf-8") as f:
@@ -187,6 +217,10 @@ def discover_pdp_links(
             sort_source=sort_res.sort_source,
             detected_sort_label=sort_res.detected_label,
             core_product_types=list(settings.core_product_types),
+            category_scope=effective_scope,
+            expected_catalog_count=expected_catalog_count,
+            crawl_coverage_pct=crawl_coverage_pct,
+            crawl_warnings=crawl_warnings,
             pages_fetched=pages_fetched,
             raw_items_count=raw_items_count,
             duplicates_removed=duplicates_removed,
@@ -203,9 +237,16 @@ def discover_pdp_links(
 
     non_core_by_rank: dict[int, tuple[str, str]] | None = None
     category_pollution: CategoryPollutionSummary | None = None
+    has_scope_exclusions = bool(
+        effective_scope
+        and (
+            (effective_scope.scope_note or "").strip()
+            or any(t.strip() for t in effective_scope.exclude_types)
+        )
+    )
     if (
         enable_auto_category_relevance
-        and not settings.core_product_types
+        and (not settings.core_product_types or has_scope_exclusions)
         and llm_config is not None
         and llm_config.configured
         and len(full_catalog_items) >= 5
@@ -219,6 +260,7 @@ def discover_pdp_links(
             llm_config=llm_config,
             cost_tracker=cost_tracker,
             on_event=on_event,
+            category_scope=effective_scope,
         )
         if rel_out is not None:
             non_core_map, inferred_core_types, category_pollution = rel_out
@@ -253,6 +295,11 @@ def discover_pdp_links(
     # Fallback to baseline crawler sample only if full_catalog_items was empty (e.g. legacy page_jump path)
     if not sampled_products and from_full_list is None and not full_catalog_items:
         sampled_products = crawl.sampled_products  # type: ignore[possibly-undefined]
+
+    audit_report.category_scope = effective_scope
+    audit_report.expected_catalog_count = expected_catalog_count
+    audit_report.crawl_coverage_pct = crawl_coverage_pct
+    audit_report.crawl_warnings = crawl_warnings
 
     run_ctx.sampling_audit_path.write_text(
         audit_report.model_dump_json(indent=2), encoding="utf-8"
@@ -305,4 +352,8 @@ def discover_pdp_links(
         sampled_products=sampled_products,
         listing_filters=filters,
         category_pollution=category_pollution,
+        category_scope=effective_scope,
+        expected_catalog_count=expected_catalog_count,
+        crawl_coverage_pct=crawl_coverage_pct,
+        crawl_warnings=crawl_warnings,
     )
